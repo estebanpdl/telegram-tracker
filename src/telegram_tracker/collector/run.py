@@ -17,12 +17,13 @@ import sys
 # import local submodules
 from telegram_tracker.collector.channel import collect_channel
 from telegram_tracker.collector.history import HistoryWindow
-from telegram_tracker.collector.outcomes import NOT_FOUND, SESSION_ERRORS, CollectionSummary, \
-	DuplicateTarget, PaginationStalled, SessionRejected, TargetUnavailable, \
+from telegram_tracker.collector.outcomes import FLOOD_WAIT, NOT_FOUND, PLANNED_STOPS, SESSION_ERRORS, \
+	CollectionSummary, DuplicateTarget, PaginationStalled, TargetUnavailable, \
 	_status_fields, reason_code_for, run_parameters, run_stop, session_rejected, stop_reason_for
 from telegram_tracker.collector.rpc import MetadataCache, Requests
 from telegram_tracker.media.collect import METHOD_CLASSES as MEDIA_METHOD_CLASSES, MediaRun
 from telegram_tracker.request_policy import AccountStopped, RequestFailed, RequestPolicy
+from telegram_tracker.storage.destination import Destination
 from telegram_tracker.storage.histories import ReplaceNotConfirmed
 from telegram_tracker.storage.provenance import HistoryRefused
 from telegram_tracker.storage.records import COMPLETE, INTERRUPTED, PARTIAL, \
@@ -33,6 +34,38 @@ from telegram_tracker.utils import create_dirs
 
 
 NOT_FOUND_REASON = 'not found or not accessible'
+
+
+def writes_files_only(writer_factory):
+	'''
+	Whether a writer factory stores the file outputs alone: the default
+	one, or a Destination's open_writer for files storage. Any other
+	factory may write the database, whose schema cannot record the
+	bounded options' outcomes.
+	'''
+	if writer_factory is None or writer_factory is open_file_writer:
+		return True
+	destination = getattr(writer_factory, '__self__', None)
+	return (
+		isinstance(destination, Destination)
+		and getattr(writer_factory, '__func__', None) is Destination.open_writer
+		and not destination.uses_database
+	)
+
+
+def check_bounded_options(limits, enrich, *, update, media, writer_factory):
+	'''
+	Raise ValueError for a bounded option the run cannot combine.
+	'''
+	if (limits is not None or not enrich) and not writes_files_only(writer_factory):
+		raise ValueError('request limits, a deadline and skipping enrichment work with the files storage only')
+	if limits is not None and media is not None:
+		raise ValueError('request limits and a deadline cannot be combined with media downloads')
+	if limits is not None and update:
+		raise ValueError(
+			'request limits and a deadline cannot be combined with --update, which collects '
+			'from the saved history instead of the window'
+		)
 
 
 async def run_collection(
@@ -57,7 +90,9 @@ async def run_collection(
 		writer_factory=None,
 		preflight=None,
 		confirmed=None,
-		media=None
+		media=None,
+		limits=None,
+		enrich=True
 	):
 	'''
 	Collect `targets` (normalized, without duplicates) with one client.
@@ -104,6 +139,18 @@ async def run_collection(
 		stop (full disk, ledger failure) ends the downloads only; an
 		account stop during them ends the run. None (the default)
 		downloads nothing.
+	limits -> request_policy.CollectionLimits: at most `max_requests`
+		policy attempts, and none at or after `deadline` seconds from this
+		call (connect and `authorize` count toward the time but are not
+		cut short). Reaching either stops the run like an account stop
+		(LimitReached). With a given `policy`, its own limits apply and
+		`limits` must be None.
+	enrich -> False: no enrichment request; each discovered chat is
+		reported as skipped metadata.
+	The bounded options (limits, enrich=False) need the files storage, and
+	limits cannot be combined with `media` or `update`; ValueError before
+	the client is created. When limits are set, collection-status.json
+	also records `limits`, `stop` and `flood_events`.
 
 	Missing/inaccessible targets, stalled pagination, unreadable saved
 	histories (--update), --update into another profile's history, and
@@ -118,6 +165,13 @@ async def run_collection(
 	window = window or HistoryWindow(min_id=min_id)
 	if media is not None and metadata_only:
 		raise ValueError('media downloads need message collection, not metadata only')
+	if policy is not None:
+		if limits is not None:
+			raise ValueError('a given policy carries its own limits')
+		limits = policy.limits
+	check_bounded_options(limits, enrich, update=update, media=media, writer_factory=writer_factory)
+	# the deadline counts from here (a given policy keeps its own start)
+	started = asyncio.get_running_loop().time()
 	summary = CollectionSummary(requested=list(targets), output_folder=output_folder)
 	summary.concurrency = max(1, min(concurrency, len(summary.requested)))
 
@@ -143,9 +197,11 @@ async def run_collection(
 				concurrency=summary.concurrency,
 				interval=request_interval,
 				max_flood_wait=max_flood_wait,
-				max_retries=max_retries
+				max_retries=max_retries,
+				limits=limits,
+				started=started
 			)
-			parameters = run_parameters(metadata_only, window, update, {
+			controls = {
 				'targets_given': len(summary.requested) if targets_given is None else targets_given,
 				'concurrency': {
 					'requested': requested_concurrency or concurrency,
@@ -154,7 +210,11 @@ async def run_collection(
 				'request_interval': policy.interval,
 				'max_flood_wait': policy.max_flood_wait,
 				'max_retries': policy.max_retries
-			})
+			}
+			if not enrich:
+				# only when skipped, so the parameters of other runs keep their shape
+				controls['enrichment'] = False
+			parameters = run_parameters(metadata_only, window, update, controls)
 			with OutputLock(output_folder):
 				await _collect_locked(
 					client,
@@ -167,7 +227,8 @@ async def run_collection(
 					account_checks=0 if identify is None else 1,
 					writer_factory=writer_factory or open_file_writer,
 					confirmed=confirmed,
-					media=media
+					media=media,
+					enrich=enrich
 				)
 	finally:
 		await client.disconnect()
@@ -177,7 +238,7 @@ async def run_collection(
 
 async def _collect_locked(
 		client, summary, policy, parameters, *, metadata_only, window, update, account_checks,
-		writer_factory, confirmed, media):
+		writer_factory, confirmed, media, enrich):
 	# a blocking wait (under a second): no worker has started yet
 	wait_for_later_start(summary.output_folder)
 	status = StatusFile(
@@ -195,7 +256,8 @@ async def _collect_locked(
 		status.write()
 		await _collect_targets(
 			client, summary, policy, status, writer,
-			metadata_only=metadata_only, window=window, update=update, confirmed=confirmed, media=media
+			metadata_only=metadata_only, window=window, update=update, confirmed=confirmed, media=media,
+			enrich=enrich
 		)
 	finally:
 		writer.close()
@@ -221,9 +283,9 @@ def _open_media(client, summary, policy, status, writer, media):
 
 
 async def _collect_targets(
-		client, summary, policy, status, writer, *, metadata_only, window, update, confirmed, media):
+		client, summary, policy, status, writer, *, metadata_only, window, update, confirmed, media, enrich):
 	targets = summary.requested
-	cache = MetadataCache(Requests(client, policy))
+	cache = MetadataCache(Requests(client, policy), enrich=enrich)
 	queue = asyncio.Queue(maxsize=summary.concurrency)
 	resolved = {}
 	resolved_events = [asyncio.Event() for _ in targets]
@@ -358,7 +420,7 @@ async def _collect_targets(
 			# results already collected and waiting for the writer
 			_drain(queue, record)
 		_finish(writer, cache, status, summary, policy, media_run, failing=True)
-		if isinstance(exc, (AccountStopped, SessionRejected)):
+		if isinstance(exc, PLANNED_STOPS):
 			# a planned stop: the summary carries stop_reason
 			return
 		raise
@@ -411,6 +473,28 @@ async def _close_quietly(cache):
 		await cache.close()
 	except BaseException:
 		pass
+
+
+def bounded_evidence(summary, policy):
+	'''
+	The sidecar keys of a run with limits: the limits and their use, how
+	the run stopped (null when it did not), and its flood waits.
+	'''
+	stop = None
+	if summary.stop_code is not None:
+		stop = {'code': summary.stop_code}
+		if summary.stop_code == FLOOD_WAIT and isinstance(policy.stopped, AccountStopped):
+			stop.update(
+				cause=policy.stopped.cause,
+				method_class=policy.stopped.method_class,
+				seconds=policy.stopped.seconds
+			)
+	return {
+		'limits': policy.limits_record(),
+		'stop': stop,
+		'flood_events': list(policy.flood_events),
+		'flood_events_dropped': policy.flood_events_dropped
+	}
 
 
 def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
@@ -489,6 +573,8 @@ def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 		state = INTERRUPTED
 
 	summary.state = state
+	if policy.limits is not None:
+		status.data.update(bounded_evidence(summary, policy))
 	try:
 		status.data.update(_status_fields(writer))
 		status.finish(

@@ -13,10 +13,12 @@ or writes) and loads neither the builders nor the plotting libraries.
 # import local submodules
 from telegram_tracker.api import create_client
 from telegram_tracker.collector.history import HistoryWindow
-from telegram_tracker.collector.outcomes import CANCELLED, ERROR, FLOOD_WAIT, HISTORY_REFUSED, \
+from telegram_tracker.collector.outcomes import CANCELLED, DEADLINE, ERROR, FLOOD_WAIT, HISTORY_REFUSED, \
 	HISTORY_UNREADABLE, NOT_FOUND, PAGINATION_STALLED, REASON_CODES, REPLACE_NOT_CONFIRMED, \
-	REQUEST_FAILED, SESSION_ERRORS, SESSION_REJECTED, STOP_CODES, STORAGE_ERROR, CollectionSummary
+	REQUEST_FAILED, REQUEST_LIMIT, SESSION_ERRORS, SESSION_REJECTED, STOP_CODES, STORAGE_ERROR, \
+	CollectionSummary
 from telegram_tracker.collector.run import run_collection
+from telegram_tracker.request_policy import CollectionLimits
 from telegram_tracker.credentials.home import HomeError, session_file
 from telegram_tracker.credentials.lease import Lease, LeaseError, LeaseHeld
 from telegram_tracker.media.limits import MediaLimits
@@ -32,6 +34,7 @@ __all__ = [
 	'collect',
 	'CollectionSummary',
 	'HistoryWindow',
+	'CollectionLimits',
 	'normalize_target',
 	'session_file',
 	'HomeError',
@@ -56,6 +59,8 @@ __all__ = [
 	'CANCELLED',
 	'FLOOD_WAIT',
 	'SESSION_REJECTED',
+	'REQUEST_LIMIT',
+	'DEADLINE',
 	'ERROR',
 	'version',
 ]
@@ -105,6 +110,8 @@ async def collect(
 		window=None,
 		metadata_only=False,
 		media=None,
+		limits=None,
+		enrich=True,
 		concurrency=1,
 		request_interval=0.25,
 		max_flood_wait=60,
@@ -122,8 +129,14 @@ async def collect(
 		client, before any channel request; it must raise to refuse a
 		session that is not logged in (the library never logs in)
 	window -> HistoryWindow (default: the whole history)
-	metadata_only / media -> as `collect --metadata-only` and
-		`--include-media` (media: a MediaSelection)
+	metadata_only / media -> as `collect
+		--limit-download-to-channel-metadata` and `--include-media`
+		(media: a MediaSelection)
+	limits -> CollectionLimits: a hard request limit and a deadline,
+		checked before every request; reaching either stops the run
+		(stop_code request_limit or deadline). Not with media.
+	enrich -> False: discovered chats are not enriched (no request for
+		them); they are reported as skipped metadata
 	concurrency / request_interval / max_flood_wait / max_retries -> the
 		request controls of the command line (--concurrency defaults to 1
 		here, as for a single channel)
@@ -160,5 +173,7 @@ async def collect(
 		max_flood_wait=max_flood_wait,
 		max_retries=max_retries,
 		writer_factory=destination.open_writer,
-		media=media
+		media=media,
+		limits=limits,
+		enrich=enrich
 	)

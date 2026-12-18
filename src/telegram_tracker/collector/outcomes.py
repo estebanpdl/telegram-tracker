@@ -17,8 +17,8 @@ from dataclasses import dataclass, field
 # import local submodules
 # the run-ending session outcome lives with the request policy, which the
 # media downloads use too; it is part of this module's interface
-from telegram_tracker.request_policy import SESSION_ERRORS, AccountStopped, RequestFailed, \
-	SessionRejected, session_rejected  # noqa: F401
+from telegram_tracker.request_policy import DEADLINE, REQUEST_LIMIT, SESSION_ERRORS, AccountStopped, \
+	LimitReached, RequestFailed, SessionRejected, session_rejected  # noqa: F401
 from telegram_tracker.storage.histories import ReplaceNotConfirmed
 from telegram_tracker.storage.provenance import HistoryRefused
 from telegram_tracker.storage.records import HistoryUnreadable, StorageError
@@ -44,8 +44,12 @@ CANCELLED = 'cancelled'
 FLOOD_WAIT = 'flood_wait'
 SESSION_REJECTED = 'session_rejected'
 ERROR = 'error'
+# REQUEST_LIMIT and DEADLINE come from the request policy, which enforces them
 
-STOP_CODES = (CANCELLED, FLOOD_WAIT, SESSION_REJECTED, STORAGE_ERROR, ERROR)
+STOP_CODES = (CANCELLED, FLOOD_WAIT, SESSION_REJECTED, REQUEST_LIMIT, DEADLINE, STORAGE_ERROR, ERROR)
+
+# the stops that end a run as planned: the summary is returned, not raised
+PLANNED_STOPS = (AccountStopped, SessionRejected, LimitReached)
 
 
 def _status_fields(writer):
@@ -169,6 +173,8 @@ def run_stop(exc):
 		return f'account stopped: {exc}', FLOOD_WAIT
 	if isinstance(exc, SessionRejected):
 		return f'session rejected: {exc}', SESSION_REJECTED
+	if isinstance(exc, LimitReached):
+		return f'limit reached: {exc}', exc.code
 	if isinstance(exc, StorageError):
 		return f'storage error: {exc}', STORAGE_ERROR
 	return f'{type(exc).__name__}: {exc}', ERROR

@@ -331,6 +331,10 @@ in input order for deterministic aggregates:
   failed or cancelled target a `reason_code` beside its `reason` (a cancelled target has no
   `reason`; its code is the run's `stop_code`). The texts are unchanged and `format` stays 1.
   The codes are listed in [library.md](library.md); the database records the texts only.
+- The library's bounded options (a request limit and a deadline, `CollectionLimits`, and skipping
+  enrichment) work with the files storage only. Their sidecar keys (`limits`, `stop`,
+  `flood_events`, `flood_events_dropped`, `parameters.enrichment`) appear only in runs that use
+  them, so other runs keep the sidecar's shape.
 - Channel files keep collected users unfiltered, except that a `User` with `is_self`
   (the collecting account) is written with `phone` set to null.
 - Cancellation/fatal errors retain completed channels and finalize their aggregates

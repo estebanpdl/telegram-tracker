@@ -19,6 +19,15 @@ precede this policy.
 - Each attempt has a `timeout` (60 s), counted as a transient failure.
 - Statistics per method class: requests (attempts sent), retries, flood
   waits, and flood-wait seconds.
+- Optional CollectionLimits: at most `max_requests` attempts are admitted,
+  and none at or after `deadline` seconds from the run's start. Both are
+  checked in the final re-check below, holding the permit just before
+  dispatch, where admitted attempts are counted, so a slot reserved
+  earlier cannot slip past either. Nothing sleeps past the deadline: a
+  reserved slot, a flood cooldown or a retry backoff that would end at or
+  after it stops the run at once, and each attempt's timeout is clamped
+  to the time left. Reaching a limit raises LimitReached; like an account
+  stop, every later admission raises it too.
 
 The clock and sleep are injectable (defaults: the running loop's
 monotonic time and asyncio.sleep). A call reserves the next admission
@@ -50,15 +59,63 @@ TRANSIENT_ERRORS = (
 )
 
 
+# LimitReached codes
+REQUEST_LIMIT = 'request_limit'
+DEADLINE = 'deadline'
+
+# AccountStopped causes
+OVER_MAX_FLOOD_WAIT = 'over_max_flood_wait'
+RETRIES_EXHAUSTED = 'retries_exhausted'
+PAST_DEADLINE = 'past_deadline'
+
+# flood waits recorded in detail per run; later ones are only counted
+FLOOD_EVENTS_LIMIT = 50
+
+
+@dataclass(frozen=True)
+class CollectionLimits:
+	'''
+	Hard bounds of one run, checked before every policy attempt.
+
+	max_requests -> policy attempts admitted at most (None: no limit)
+	deadline -> seconds from the start of the run after which nothing is
+		admitted (None: no deadline)
+	'''
+	max_requests: int | None = None
+	deadline: float | None = None
+
+	def __post_init__(self):
+		value = self.max_requests
+		if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+			raise ValueError(f'max_requests must be a positive integer or None, not {value!r}')
+		value = self.deadline
+		if value is not None and (
+				isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < math.inf):
+			raise ValueError(f'deadline must be a positive number of seconds or None, not {value!r}')
+
+
 class AccountStopped(Exception):
 	'''
-	The server asked for a longer wait than allowed, or flood retries ran
-	out. Ends the run; `seconds` is the server's last requested wait.
+	The server asked for a longer wait than allowed, flood retries ran
+	out, or the wait would end past the run's deadline. Ends the run;
+	`seconds` is the server's last requested wait and `cause` one of
+	OVER_MAX_FLOOD_WAIT, RETRIES_EXHAUSTED, PAST_DEADLINE.
 	'''
-	def __init__(self, message, *, seconds, method_class):
+	def __init__(self, message, *, seconds, method_class, cause=None):
 		super().__init__(message)
 		self.seconds = seconds
 		self.method_class = method_class
+		self.cause = cause
+
+
+class LimitReached(Exception):
+	'''
+	The run's request limit or deadline was reached: a planned stop that
+	ends the run. `code` is REQUEST_LIMIT or DEADLINE.
+	'''
+	def __init__(self, code, message):
+		super().__init__(message)
+		self.code = code
 
 
 class RequestFailed(Exception):
@@ -113,15 +170,25 @@ class RequestPolicy:
 			max_retries=3,
 			timeout=DEFAULT_TIMEOUT,
 			clock=None,
-			sleep=None
+			sleep=None,
+			limits=None,
+			started=None
 		):
+		'''
+		limits -> CollectionLimits, or None for an unbounded run
+		started -> the run's start on the policy clock, from which the
+			deadline and the evidence times count (default: the first
+			admission)
+		'''
 		self.concurrency = concurrency
 		self.interval = interval
 		self.max_flood_wait = max_flood_wait
 		self.max_retries = max_retries
 		self.timeout = timeout
+		self.limits = limits
 		self._clock = clock
 		self._sleep = sleep or asyncio.sleep
+		self._started = started
 		self._semaphore = asyncio.Semaphore(concurrency)
 		self._next_slot = -math.inf
 		self._last_dispatch = -math.inf
@@ -130,11 +197,42 @@ class RequestPolicy:
 		self.stats = {}
 		self.active = 0
 		self.peak_active = 0
+		self.requests_used = 0
+		self.flood_events = []
+		self.flood_events_dropped = 0
 
 	def now(self):
 		if self._clock is None:
 			return asyncio.get_running_loop().time()
 		return self._clock()
+
+	def _origin(self):
+		if self._started is None:
+			self._started = self.now()
+		return self._started
+
+	def deadline_at(self):
+		'''
+		The deadline on the policy clock; infinity when there is none.
+		'''
+		if self.limits is None or self.limits.deadline is None:
+			return math.inf
+		return self._origin() + self.limits.deadline
+
+	def elapsed(self):
+		return round(self.now() - self._origin(), 3)
+
+	def limits_record(self):
+		'''
+		The limits and their use, for collection-status.json.
+		'''
+		limits = self.limits or CollectionLimits()
+		return {
+			'max_requests': limits.max_requests,
+			'requests_used': self.requests_used,
+			'deadline_seconds': limits.deadline,
+			'elapsed_seconds': self.elapsed()
+		}
 
 	@property
 	def cooldown_until(self):
@@ -154,17 +252,52 @@ class RequestPolicy:
 		if self.stopped is not None:
 			raise self.stopped
 
+	def _limit_reached(self, code):
+		'''
+		Stop the run for a limit (later admissions raise the same stop)
+		and raise the stop.
+		'''
+		if code == REQUEST_LIMIT:
+			message = f'the request limit of {self.limits.max_requests} attempt(s) was reached'
+		else:
+			message = f'the deadline of {self.limits.deadline:g} s was reached'
+		self.stop(LimitReached(code, message))
+		raise self.stopped
+
+	def _check_limits(self, now):
+		if self.limits is None:
+			return
+		if self.limits.max_requests is not None and self.requests_used >= self.limits.max_requests:
+			self._limit_reached(REQUEST_LIMIT)
+		if now >= self.deadline_at():
+			self._limit_reached(DEADLINE)
+
+	def _flood_event(self, method_class, seconds, now, action):
+		if len(self.flood_events) < FLOOD_EVENTS_LIMIT:
+			self.flood_events.append({
+				'method_class': method_class,
+				'seconds': seconds,
+				'at_seconds': round(now - self._origin(), 3),
+				'action': action
+			})
+		else:
+			self.flood_events_dropped += 1
+
 	async def _admit(self):
 		'''
 		Reserve the next admission slot (first come, first served), sleep
 		until it without a permit, then take a permit and re-check the
-		cooldown and the spacing from the last dispatch. A failed re-check
-		reserves a new slot. Returns holding the permit.
+		cooldown and the spacing from the last dispatch, and then the
+		limits. A failed cooldown or spacing re-check reserves a new slot.
+		Returns holding the permit, with the attempt counted.
 		'''
 		while True:
 			self._raise_if_stopped()
 			now = self.now()
 			slot = max(now, self._next_slot, self._cooldown_until)
+			if slot >= self.deadline_at():
+				# never sleep to a slot nothing may be admitted at
+				self._limit_reached(DEADLINE)
 			self._next_slot = slot + self.interval
 			if slot > now:
 				await self._sleep(slot - now)
@@ -172,13 +305,17 @@ class RequestPolicy:
 			await self._semaphore.acquire()
 			try:
 				self._raise_if_stopped()
-			except AccountStopped:
+				now = self.now()
+				ready = now >= self._cooldown_until and now >= self._last_dispatch + self.interval
+				if ready:
+					self._check_limits(now)
+			except BaseException:
 				self._semaphore.release()
 				raise
 
-			now = self.now()
-			if now >= self._cooldown_until and now >= self._last_dispatch + self.interval:
+			if ready:
 				self._last_dispatch = now
+				self.requests_used += 1
 				return
 			self._semaphore.release()
 
@@ -194,8 +331,10 @@ class RequestPolicy:
 			stats.requests += 1
 			self.active += 1
 			self.peak_active = max(self.peak_active, self.active)
+			# admitted before the deadline, so the time left is positive
+			timeout = min(self.timeout, self.deadline_at() - self.now())
 			try:
-				return await asyncio.wait_for(request(), self.timeout)
+				return await asyncio.wait_for(request(), timeout)
 			except Exception as exc:
 				error = exc
 			finally:
@@ -206,32 +345,44 @@ class RequestPolicy:
 			if seconds is not None:
 				stats.flood_waits += 1
 				stats.flood_wait_seconds += seconds
-				if seconds > self.max_flood_wait or attempt >= self.max_retries:
-					reason = (
-						f'exceeds --max-flood-wait {self.max_flood_wait}'
-						if seconds > self.max_flood_wait
-						else f'after {attempt} retries (--max-retries {self.max_retries})'
-					)
+				now = self.now()
+				if seconds > self.max_flood_wait:
+					cause, reason = OVER_MAX_FLOOD_WAIT, f'exceeds --max-flood-wait {self.max_flood_wait}'
+				elif attempt >= self.max_retries:
+					cause, reason = RETRIES_EXHAUSTED, f'after {attempt} retries (--max-retries {self.max_retries})'
+				elif now + seconds >= self.deadline_at():
+					cause, reason = PAST_DEADLINE, 'which ends past the run deadline'
+				else:
+					cause = None
+				self._flood_event(method_class, seconds, now, 'waited' if cause is None else 'stopped')
+				if cause is not None:
 					self.stop(AccountStopped(
 						f'Telegram asked to wait {seconds} s before more {method_class} '
 						f'requests, {reason}; collection stopped for this account',
 						seconds=seconds,
-						method_class=method_class
+						method_class=method_class,
+						cause=cause
 					))
 					raise self.stopped from None
 
-				self._cooldown_until = max(self._cooldown_until, self.now() + seconds)
+				self._cooldown_until = max(self._cooldown_until, now + seconds)
 				attempt += 1
 				stats.retries += 1
 				continue
 
 			if isinstance(error, TRANSIENT_ERRORS):
+				if self.now() >= self.deadline_at():
+					# the clamped timeout, or a failure at the deadline: no
+					# retry could be admitted
+					self._limit_reached(DEADLINE)
 				if attempt >= self.max_retries:
 					raise RequestFailed(
 						f'{method_class} request failed after {attempt + 1} attempt(s): '
 						f'{type(error).__name__}'
 					) from error
 				delay = min(BACKOFF_CAP, 2 ** attempt)
+				if self.now() + delay >= self.deadline_at():
+					self._limit_reached(DEADLINE)
 				attempt += 1
 				stats.retries += 1
 				await self._sleep(delay)

@@ -42,13 +42,68 @@ async def collect(api_id, api_hash):
   storage is refused.
 - Each target's history is replaced, as a full or window run of the command line does with `--yes`.
 
+## Bounded runs
+
+```python
+summary = await tt.collect(
+    ['some_channel'], '/srv/worker/output',
+    client_factory=lambda: tt.create_client(session, api_id, api_hash),
+    authorize=authorized,
+    window=tt.HistoryWindow(min_id=1200),
+    limits=tt.CollectionLimits(max_requests=10, deadline=360),
+    enrich=False,
+)
+```
+
+**`max_requests`** limits the attempts the collector sends: resolving a target, the channel request, each history page,
+each enrichment request, and every retry of any of them. Each attempt is checked just before it is sent. Once `max_requests`
+have been sent, the next one is refused and the run stops with `stop_code` `request_limit`. These are not counted:
+
+- connecting;
+- the caller's `authorize`;
+- what Telethon sends on its own while carrying out one attempt, such as a switch to another data center.
+
+**`deadline`** is in seconds from the call to `collect`:
+
+- Nothing is sent at or after it.
+- A spacing wait, flood wait or retry backoff that would end at or after it stops the run at once, instead of sleeping.
+- Each request's timeout is cut to the time left.
+
+The run stops with `stop_code` `deadline`, or `flood_wait` when a flood wait ran past the deadline. Connecting and `authorize`
+count toward the time but are not cut short, so a run ends by the deadline plus the time it takes to write its files, unless
+connecting or `authorize` alone take longer.
+
+A limit stop is planned, like a flood-wait stop. Channels completed before it are written and the aggregate files are
+finalized from them. Unfinished targets are `cancelled` with the stop's code, the state is `interrupted`, and `collect` returns.
+
+**`enrich=False`** skips enrichment. Normally each public chat seen in a channel response or a history page costs one
+full-channel request, plus one for each chat that request lists. A run without enrichment sends none of them:
+
+- `counter.csv` and `chats.txt` are written as usual;
+- `collected_chats.csv` gets no rows for these chats;
+- each chat is reported as skipped metadata, with a `> Skipped metadata for chat ID: not_enriched` line on stderr;
+- `parameters.enrichment` is `false`. The key is absent in runs that enrich.
+
+**Combinations.** `limits` and `enrich=False` work with the files storage only, which is what `collect` writes. `limits`
+cannot be combined with `media`. Both refusals are a `ValueError` before the client is created.
+
+**Evidence.** When `limits` are given, `collection-status.json` also has:
+
+- `limits`: `max_requests`, `requests_used` (attempts sent, the sum of the per-class `requests`), `deadline_seconds`, and
+  `elapsed_seconds` from the call to the end of the run;
+- `stop`: `null` unless the run stopped early. Otherwise it is `{"code": ...}`, and for `flood_wait` it also has `cause`
+  (`over_max_flood_wait`, `retries_exhausted` or `past_deadline`), `method_class` and `seconds`;
+- `flood_events`: the run's first 50 flood waits, each with `method_class`, `seconds`, `at_seconds` (from the call) and
+  `action` (`waited` or `stopped`). `flood_events_dropped` counts the later ones.
+
 ## Interface
 
 | Name | Kind | What it is |
 |---|---|---|
-| `collect` | coroutine function | `collect(targets, output_folder, *, client_factory, authorize, window=None, metadata_only=False, media=None, concurrency=1, request_interval=0.25, max_flood_wait=60, max_retries=3)`: runs one collection and returns its `CollectionSummary`. Raises `ValueError` (targets not canonical or repeated, unusable options), `StorageError` (a database folder) and `OutputLocked` before the client is created. A folder that cannot be created raises `StorageError` after authorization. Flood-wait and session stops are recorded, not raised. Cancellation, storage errors and unexpected errors are raised after the folder is finalized. |
+| `collect` | coroutine function | `collect(targets, output_folder, *, client_factory, authorize, window=None, metadata_only=False, media=None, limits=None, enrich=True, concurrency=1, request_interval=0.25, max_flood_wait=60, max_retries=3)`: runs one collection and returns its `CollectionSummary`. See [Bounded runs](#bounded-runs) for `limits` and `enrich`. Raises `ValueError` (targets not canonical or repeated, unusable options), `StorageError` (a database folder) and `OutputLocked` before the client is created. A folder that cannot be created raises `StorageError` after authorization. Flood-wait, session, request-limit and deadline stops are recorded, not raised. Cancellation, storage errors and unexpected errors are raised after the folder is finalized. |
 | `CollectionSummary` | class | The result: `state`, `stop_reason`, `stop_code`, `succeeded`, `failed` (target, reason), `cancelled`, `duplicates`, `saved_messages`, `requests`, among others. |
 | `HistoryWindow` | class | Which messages are kept: `min_id`, `max_id` (exclusive), `since`, `until` (aware datetimes), `max_messages`. |
+| `CollectionLimits` | class | `CollectionLimits(max_requests=None, deadline=None)`: a hard request limit (a positive integer) and a deadline in seconds; `ValueError` for anything else. |
 | `normalize_target` | function | A target in canonical form (a bare username or numeric ID) from `@name` or a public `t.me/name` link. `None` for a blank value, `ValueError` for anything else. |
 | `session_file` | function | The canonical session path: absolute, links resolved, with the `.session` suffix. |
 | `HomeError` | exception | Raised by `session_file` (and `SessionLease`) for an unusable path. |
@@ -73,6 +128,8 @@ async def collect(api_id, api_hash):
 | `CANCELLED` | code | `cancelled` |
 | `FLOOD_WAIT` | code | `flood_wait` |
 | `SESSION_REJECTED` | code | `session_rejected` |
+| `REQUEST_LIMIT` | code | `request_limit` |
+| `DEADLINE` | code | `deadline` |
 | `ERROR` | code | `error` |
 | `version` | function | The installed `telegram-tracker` version, or `'unknown'` when the package is not installed. |
 
@@ -92,6 +149,7 @@ compare `started_at`, or collect into a fresh folder. Its keys:
 - `parameters`, `summary` (counts) and `requests` (per-class request statistics);
 - `profile_name`, `profile_id` and `account_checks`;
 - `media`, when media are downloaded;
+- `limits`, `stop`, `flood_events` and `flood_events_dropped`, when `limits` are given (see [Bounded runs](#bounded-runs));
 - `targets`: one entry per target, in input order, with `input` and `status`. Depending on the outcome
   it also has `channel_id`, `history`, `messages`, `stale_history` (metadata only), `alias_of`, and
   `reason` with `reason_code`.
@@ -140,7 +198,9 @@ command line writes the same file.
 | Code | The run stopped because |
 |---|---|
 | `cancelled` | The run was cancelled (task cancellation or Ctrl+C). |
-| `flood_wait` | Telegram asked for a wait longer than `max_flood_wait`, or flood waits outlasted `max_retries`. |
+| `flood_wait` | Telegram asked for a wait longer than `max_flood_wait`, flood waits outlasted `max_retries`, or (with a deadline) the wait would end at or after the deadline. |
 | `session_rejected` | Telegram refused the session's authorization. |
+| `request_limit` | `limits.max_requests` attempts were admitted and another was needed. |
+| `deadline` | `limits.deadline` seconds passed, or a wait or retry would have ended after it. |
 | `storage_error` | An output file could not be written. |
 | `error` | Any other error. |

@@ -36,6 +36,7 @@ from telegram_tracker.collector import outcomes
 from telegram_tracker.collector.outcomes import PaginationStalled, run_stop
 from telegram_tracker.collector.run import run_collection
 from telegram_tracker.credentials.home import session_file
+from telegram_tracker.request_policy import CollectionLimits
 from telegram_tracker.storage.histories import ReplaceNotConfirmed
 from telegram_tracker.storage.manifest import SQLITE, write_manifest
 from telegram_tracker.storage.provenance import HistoryRefused
@@ -128,6 +129,8 @@ STOP_CASES = {
 	outcomes.CANCELLED: 'test_cancelled',
 	outcomes.FLOOD_WAIT: 'test_flood_wait',
 	outcomes.SESSION_REJECTED: 'test_session_rejected',
+	outcomes.REQUEST_LIMIT: 'test_request_limit',
+	outcomes.DEADLINE: 'test_deadline',
 	outcomes.STORAGE_ERROR: 'test_storage_error_on_commit',
 	outcomes.ERROR: 'test_unexpected_error',
 }
@@ -273,6 +276,19 @@ class StopCodeTests(CodesCase):
 		self.assertTrue(summary.stop_reason.startswith('session rejected: '), summary.stop_reason)
 		status = self.assert_stopped(summary.stop_reason, 'session_rejected', summary)
 		self.assertIn('cancelled', [t['status'] for t in status['targets']])
+
+	async def test_request_limit(self):
+		summary = await self.collect(['alpha_fx', 'beta_fx'], limits=CollectionLimits(max_requests=1))
+		self.assertEqual(summary.stop_reason, 'limit reached: the request limit of 1 attempt(s) was reached')
+		status = self.assert_stopped(summary.stop_reason, 'request_limit', summary)
+		self.assertEqual([t['status'] for t in status['targets']], ['cancelled', 'cancelled'])
+
+	async def test_deadline(self):
+		self.client = FakeTelegramClient(page_size=2, latency=1)
+		summary = await self.collect(['alpha_fx', 'beta_fx'], limits=CollectionLimits(deadline=0.5))
+		self.assertEqual(summary.stop_reason, 'limit reached: the deadline of 0.5 s was reached')
+		status = self.assert_stopped(summary.stop_reason, 'deadline', summary)
+		self.assertEqual([t['status'] for t in status['targets']], ['cancelled', 'cancelled'])
 
 	async def test_cancelled(self):
 		with mock.patch('telegram_tracker.collector.run.collect_channel', failing_channel(asyncio.CancelledError())):
