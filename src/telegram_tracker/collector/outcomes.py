@@ -2,6 +2,11 @@
 '''
 Run records: collection parameters, per-target and run-ending errors,
 CollectionSummary, and the stop reason recorded for a run that ends early.
+
+Every failed target and every early stop also gets a stable code, written
+next to its text in collection-status.json: `reason_code` for a target,
+`stop_code` for the run. The texts may change between releases; the codes
+change only with the documented interface (docs/library.md).
 '''
 
 # import modules
@@ -12,9 +17,35 @@ from dataclasses import dataclass, field
 # import local submodules
 # the run-ending session outcome lives with the request policy, which the
 # media downloads use too; it is part of this module's interface
-from telegram_tracker.request_policy import SESSION_ERRORS, AccountStopped, SessionRejected, \
-	session_rejected  # noqa: F401
-from telegram_tracker.storage.records import StorageError
+from telegram_tracker.request_policy import SESSION_ERRORS, AccountStopped, RequestFailed, \
+	SessionRejected, session_rejected  # noqa: F401
+from telegram_tracker.storage.histories import ReplaceNotConfirmed
+from telegram_tracker.storage.provenance import HistoryRefused
+from telegram_tracker.storage.records import HistoryUnreadable, StorageError
+
+
+# reason_code of a failed target
+NOT_FOUND = 'not_found'
+PAGINATION_STALLED = 'pagination_stalled'
+HISTORY_UNREADABLE = 'history_unreadable'
+HISTORY_REFUSED = 'history_refused'
+REPLACE_NOT_CONFIRMED = 'replace_not_confirmed'
+REQUEST_FAILED = 'request_failed'
+STORAGE_ERROR = 'storage_error'
+
+REASON_CODES = (
+	NOT_FOUND, PAGINATION_STALLED, HISTORY_UNREADABLE, HISTORY_REFUSED, REPLACE_NOT_CONFIRMED,
+	REQUEST_FAILED, STORAGE_ERROR
+)
+
+# stop_code of a run that ended early (None when it did not); a target the
+# stop left unfinished (`cancelled`) carries the same code as its reason_code
+CANCELLED = 'cancelled'
+FLOOD_WAIT = 'flood_wait'
+SESSION_REJECTED = 'session_rejected'
+ERROR = 'error'
+
+STOP_CODES = (CANCELLED, FLOOD_WAIT, SESSION_REJECTED, STORAGE_ERROR, ERROR)
 
 
 def _status_fields(writer):
@@ -69,6 +100,27 @@ class DuplicateTarget(Exception):
 		self.alias_of = alias_of
 
 
+# a subclass comes before its base: ReplaceNotConfirmed is a HistoryRefused
+TARGET_FAILURES = (
+	(TargetUnavailable, NOT_FOUND),
+	(PaginationStalled, PAGINATION_STALLED),
+	(HistoryUnreadable, HISTORY_UNREADABLE),
+	(ReplaceNotConfirmed, REPLACE_NOT_CONFIRMED),
+	(HistoryRefused, HISTORY_REFUSED),
+	(RequestFailed, REQUEST_FAILED),
+	(StorageError, STORAGE_ERROR)
+)
+
+
+def reason_code_for(exc):
+	'''
+	The reason_code of an exception that failed one target. Raises
+	TypeError for any other exception.
+	'''
+	for kind, code in TARGET_FAILURES:
+		if isinstance(exc, kind):
+			return code
+	raise TypeError(f'{type(exc).__name__} does not fail a single target')
 
 
 @dataclass
@@ -83,6 +135,8 @@ class CollectionSummary:
 	(target, previous profile name or None) for histories this run
 	replaced although they belonged to another profile. `media` is the
 	sidecar's media block of a run with media downloads, else None.
+	`state` is the run's final state (complete, partial, or interrupted)
+	and `stop_code` the code of `stop_reason` (see run_stop).
 	'''
 	requested: list
 	output_folder: str
@@ -101,15 +155,24 @@ class CollectionSummary:
 	profile: object = None
 	takeovers: list = field(default_factory=list)
 	media: dict | None = None
+	state: str | None = None
+	stop_code: str | None = None
+
+
+def run_stop(exc):
+	'''
+	(stop_reason, stop_code) of the exception that ended a run.
+	'''
+	if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
+		return 'cancelled', CANCELLED
+	if isinstance(exc, AccountStopped):
+		return f'account stopped: {exc}', FLOOD_WAIT
+	if isinstance(exc, SessionRejected):
+		return f'session rejected: {exc}', SESSION_REJECTED
+	if isinstance(exc, StorageError):
+		return f'storage error: {exc}', STORAGE_ERROR
+	return f'{type(exc).__name__}: {exc}', ERROR
 
 
 def stop_reason_for(exc):
-	if isinstance(exc, (asyncio.CancelledError, KeyboardInterrupt)):
-		return 'cancelled'
-	if isinstance(exc, AccountStopped):
-		return f'account stopped: {exc}'
-	if isinstance(exc, SessionRejected):
-		return f'session rejected: {exc}'
-	if isinstance(exc, StorageError):
-		return f'storage error: {exc}'
-	return f'{type(exc).__name__}: {exc}'
+	return run_stop(exc)[0]

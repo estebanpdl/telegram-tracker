@@ -327,6 +327,10 @@ in input order for deterministic aggregates:
   A succeeded target records its history size (`messages`, null for metadata only); an `--update` target also
   records the messages it added (`new_messages`), and the summary prints both after its
   earlier lines.
+- Every run's `collection-status.json` also has `stop_code` beside `stop_reason`, and each
+  failed or cancelled target a `reason_code` beside its `reason` (a cancelled target has no
+  `reason`; its code is the run's `stop_code`). The texts are unchanged and `format` stays 1.
+  The codes are listed in [library.md](library.md); the database records the texts only.
 - Channel files keep collected users unfiltered, except that a `User` with `is_self`
   (the collecting account) is written with `phone` set to null.
 - Cancellation/fatal errors retain completed channels and finalize their aggregates

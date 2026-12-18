@@ -17,9 +17,9 @@ import sys
 # import local submodules
 from telegram_tracker.collector.channel import collect_channel
 from telegram_tracker.collector.history import HistoryWindow
-from telegram_tracker.collector.outcomes import SESSION_ERRORS, CollectionSummary, \
+from telegram_tracker.collector.outcomes import NOT_FOUND, SESSION_ERRORS, CollectionSummary, \
 	DuplicateTarget, PaginationStalled, SessionRejected, TargetUnavailable, \
-	_status_fields, run_parameters, session_rejected, stop_reason_for
+	_status_fields, reason_code_for, run_parameters, run_stop, session_rejected, stop_reason_for
 from telegram_tracker.collector.rpc import MetadataCache, Requests
 from telegram_tracker.media.collect import METHOD_CLASSES as MEDIA_METHOD_CLASSES, MediaRun
 from telegram_tracker.request_policy import AccountStopped, RequestFailed, RequestPolicy
@@ -265,15 +265,15 @@ async def _collect_targets(
 			)
 			outcome = ('result', result)
 		except TargetUnavailable:
-			outcome = ('not_found', NOT_FOUND_REASON)
+			outcome = ('not_found', NOT_FOUND_REASON, NOT_FOUND)
 		except DuplicateTarget as exc:
 			outcome = ('duplicate', exc.alias_of)
 		except ReplaceNotConfirmed as exc:
 			print(f'> {target}: {exc}.', file=sys.stderr)
-			outcome = ('failed', str(exc), exc.channel_id)
+			outcome = ('failed', str(exc), reason_code_for(exc), exc.channel_id)
 		except (PaginationStalled, HistoryUnreadable, HistoryRefused, RequestFailed) as exc:
 			print(f'> {target}: {exc}; messages not saved.', file=sys.stderr)
-			outcome = ('failed', str(exc))
+			outcome = ('failed', str(exc), reason_code_for(exc))
 		except SESSION_ERRORS as exc:
 			raise session_rejected(exc) from None
 		finally:
@@ -282,10 +282,11 @@ async def _collect_targets(
 		await queue.put((index, outcome))
 		summary.peak_queued_results = max(summary.peak_queued_results, queue.qsize())
 
-	def record(index, kind, payload, channel_id=None):
+	def record(index, kind, payload, code=None, channel_id=None):
 		'''
-		Writer side: commit a result or record a failure. Only this
-		function touches output files and target statuses.
+		Writer side: commit a result or record a failure (with its
+		reason_code). Only this function touches output files and target
+		statuses.
 		'''
 		entry = status.target(index)
 		target = targets[index]
@@ -293,7 +294,7 @@ async def _collect_targets(
 			try:
 				takeover = writer.commit(payload)
 			except StorageError as exc:
-				entry.update(status='failed', reason=f'storage error: {exc}')
+				entry.update(status='failed', reason=f'storage error: {exc}', reason_code=reason_code_for(exc))
 				raise
 			print(f'> Saved {target}')
 			entry.update(
@@ -320,7 +321,7 @@ async def _collect_targets(
 		else:
 			if kind == 'not_found':
 				writer.record_not_found(index, target)
-			entry.update(status='failed', reason=payload)
+			entry.update(status='failed', reason=payload, reason_code=code)
 			if channel_id is not None:
 				entry['channel_id'] = channel_id
 
@@ -350,7 +351,7 @@ async def _collect_targets(
 			# every history is committed: media cannot delay or cost any of them
 			await media_run.download(summary.concurrency)
 	except BaseException as exc:
-		summary.stop_reason = stop_reason_for(exc)
+		summary.stop_reason, summary.stop_code = run_stop(exc)
 		await _cancel_all(tasks)
 		await _close_quietly(cache)
 		if not isinstance(exc, StorageError):
@@ -419,10 +420,15 @@ def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 	(input order), and close the sidecar. A storage error while finishing
 	is raised unless the run is already failing with another error.
 	'''
+	def stopped_by(exc):
+		if summary.stop_reason is None:
+			summary.stop_reason, summary.stop_code = run_stop(exc)
+
 	for index, entry in enumerate(status.data['targets']):
 		target = summary.requested[index]
 		if entry['status'] == 'pending':
-			entry['status'] = 'cancelled'
+			# only a run that stopped leaves targets pending
+			entry.update(status='cancelled', reason_code=summary.stop_code)
 			summary.cancelled.append(target)
 		elif entry['status'] == 'succeeded':
 			summary.succeeded.append(target)
@@ -452,7 +458,7 @@ def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 		writer.finalize(cache.outcomes)
 	except StorageError as exc:
 		error = exc
-		summary.stop_reason = summary.stop_reason or f'storage error: {exc}'
+		stopped_by(exc)
 
 	if summary.stop_reason is not None:
 		state = INTERRUPTED
@@ -479,15 +485,17 @@ def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 		)
 	except StorageError as exc:
 		error = error or exc
-		summary.stop_reason = summary.stop_reason or f'storage error: {exc}'
+		stopped_by(exc)
 		state = INTERRUPTED
 
+	summary.state = state
 	try:
 		status.data.update(_status_fields(writer))
 		status.finish(
 			state,
 			summary=counts,
 			stop_reason=summary.stop_reason,
+			stop_code=summary.stop_code,
 			requests=summary.requests
 		)
 	except StorageError as exc:
