@@ -12,7 +12,7 @@ or writes) and loads neither the builders nor the plotting libraries.
 
 # import local submodules
 from telegram_tracker.api import create_client
-from telegram_tracker.collector.history import HistoryWindow
+from telegram_tracker.collector.history import NEWEST_FIRST, OLDEST_FIRST, HistoryWindow
 from telegram_tracker.collector.outcomes import CANCELLED, DEADLINE, ERROR, FLOOD_WAIT, HISTORY_REFUSED, \
 	HISTORY_UNREADABLE, NOT_FOUND, PAGINATION_STALLED, REASON_CODES, REPLACE_NOT_CONFIRMED, \
 	REQUEST_FAILED, REQUEST_LIMIT, SESSION_ERRORS, SESSION_REJECTED, STOP_CODES, STORAGE_ERROR, \
@@ -34,6 +34,8 @@ __all__ = [
 	'collect',
 	'CollectionSummary',
 	'HistoryWindow',
+	'NEWEST_FIRST',
+	'OLDEST_FIRST',
 	'CollectionLimits',
 	'normalize_target',
 	'session_file',
@@ -128,7 +130,9 @@ async def collect(
 	authorize -> coroutine function awaited once with the connected
 		client, before any channel request; it must raise to refuse a
 		session that is not logged in (the library never logs in)
-	window -> HistoryWindow (default: the whole history)
+	window -> HistoryWindow (default: the whole history); with order
+		OLDEST_FIRST each target records a resumable cursor, and a
+		planned stop saves what it covered as a `partial` target
 	metadata_only / media -> as `collect
 		--limit-download-to-channel-metadata` and `--include-media`
 		(media: a MediaSelection)

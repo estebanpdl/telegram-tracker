@@ -94,6 +94,8 @@ class ChannelResult:
 	media -> with --include-media, the media.download.MediaJobs of the
 		messages this result covers (recorded once it is committed);
 		None otherwise
+	cursor -> for an oldest-first history, its sweep record (cursor,
+		top_id, capped, pages; see collector.history.Sweep); None otherwise
 	'''
 	index: int
 	target: str
@@ -107,6 +109,7 @@ class ChannelResult:
 	new_messages: int | None = None
 	min_id: int | None = None
 	media: list | None = None
+	cursor: dict | None = None
 
 
 @dataclass

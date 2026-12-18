@@ -372,9 +372,17 @@ class DocumentationTests(unittest.TestCase):
 			self.assertTrue(hasattr(library, name), name)
 
 	def test_code_constants_are_the_documented_codes(self):
-		for name in library.__all__:
+		kinds = dict(
+			re.findall(r'^\| `([A-Za-z_]+)` \| ([a-z ]+) \|', '\n'.join(self.sections['Interface']), re.M)
+		)
+		string_constants = [n for n in library.__all__ if n.isupper() and isinstance(getattr(library, n), str)]
+		self.assertTrue(string_constants)
+		for name in string_constants:
 			value = getattr(library, name)
-			if name.isupper() and isinstance(value, str):
+			if kinds[name] == 'order':
+				self.assertIn(value, (library.NEWEST_FIRST, library.OLDEST_FIRST), name)
+			else:
+				self.assertEqual(kinds[name], 'code', name)
 				self.assertIn(value, (*library.REASON_CODES, *library.STOP_CODES), name)
 		self.assertEqual(library.REASON_CODES, outcomes.REASON_CODES)
 		self.assertEqual(library.STOP_CODES, outcomes.STOP_CODES)

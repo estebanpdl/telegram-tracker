@@ -53,18 +53,21 @@ def writes_files_only(writer_factory):
 	)
 
 
-def check_bounded_options(limits, enrich, *, update, media, writer_factory):
+def check_bounded_options(limits, enrich, *, window, update, media, writer_factory):
 	'''
 	Raise ValueError for a bounded option the run cannot combine.
 	'''
-	if (limits is not None or not enrich) and not writes_files_only(writer_factory):
-		raise ValueError('request limits, a deadline and skipping enrichment work with the files storage only')
+	if (limits is not None or not enrich or window.oldest_first) and not writes_files_only(writer_factory):
+		raise ValueError(
+			'request limits, a deadline, skipping enrichment and oldest-first collection work with '
+			'the files storage only'
+		)
 	if limits is not None and media is not None:
 		raise ValueError('request limits and a deadline cannot be combined with media downloads')
-	if limits is not None and update:
+	if update and (limits is not None or window.oldest_first):
 		raise ValueError(
-			'request limits and a deadline cannot be combined with --update, which collects '
-			'from the saved history instead of the window'
+			'request limits, a deadline and oldest-first collection cannot be combined with --update, '
+			'which collects from the saved history instead of the window'
 		)
 
 
@@ -169,7 +172,7 @@ async def run_collection(
 		if limits is not None:
 			raise ValueError('a given policy carries its own limits')
 		limits = policy.limits
-	check_bounded_options(limits, enrich, update=update, media=media, writer_factory=writer_factory)
+	check_bounded_options(limits, enrich, window=window, update=update, media=media, writer_factory=writer_factory)
 	# the deadline counts from here (a given policy keeps its own start)
 	started = asyncio.get_running_loop().time()
 	summary = CollectionSummary(requested=list(targets), output_folder=output_folder)
@@ -290,6 +293,8 @@ async def _collect_targets(
 	resolved = {}
 	resolved_events = [asyncio.Event() for _ in targets]
 	media_run = None
+	# oldest-first results a planned stop interrupted, committed by the stop path
+	partials = []
 
 	async def after_resolve(index, entity):
 		'''
@@ -323,7 +328,8 @@ async def _collect_targets(
 				profile=summary.profile,
 				histories=writer.histories,
 				confirmed=confirmed,
-				media=media
+				media=media,
+				on_partial=partials.append
 			)
 			outcome = ('result', result)
 		except TargetUnavailable:
@@ -346,25 +352,30 @@ async def _collect_targets(
 
 	def record(index, kind, payload, code=None, channel_id=None):
 		'''
-		Writer side: commit a result or record a failure (with its
-		reason_code). Only this function touches output files and target
-		statuses.
+		Writer side: commit a result (or the partial result of an
+		interrupted oldest-first target, which carries the run's stop
+		code) or record a failure (with its reason_code). Only this
+		function touches output files and target statuses.
 		'''
 		entry = status.target(index)
 		target = targets[index]
-		if kind == 'result':
+		if kind in ('result', 'partial'):
 			try:
 				takeover = writer.commit(payload)
 			except StorageError as exc:
 				entry.update(status='failed', reason=f'storage error: {exc}', reason_code=reason_code_for(exc))
 				raise
-			print(f'> Saved {target}')
+			print(f'> Saved {target}' + (' (partial)' if kind == 'partial' else ''))
 			entry.update(
-				status='succeeded',
+				status='succeeded' if kind == 'result' else 'partial',
 				channel_id=payload.channel_id,
 				history=payload.history_mode,
 				messages=payload.messages
 			)
+			if payload.cursor is not None:
+				entry.update(payload.cursor)
+			if kind == 'partial':
+				entry['reason_code'] = summary.stop_code
 			if payload.min_id is not None:
 				entry['min_id'] = payload.min_id
 			if payload.new_messages is not None:
@@ -375,7 +386,7 @@ async def _collect_targets(
 			if payload.history_mode == 'not_collected' and writer.has_history(
 					target, payload.channel_id):
 				entry['stale_history'] = True
-			if media_run is not None:
+			if media_run is not None and kind == 'result':
 				# only now that the history is committed
 				media_run.request(payload)
 		elif kind == 'duplicate':
@@ -417,8 +428,9 @@ async def _collect_targets(
 		await _cancel_all(tasks)
 		await _close_quietly(cache)
 		if not isinstance(exc, StorageError):
-			# results already collected and waiting for the writer
-			_drain(queue, record)
+			# results already collected and waiting for the writer, then
+			# what the stop interrupted
+			_drain(queue, record, partials)
 		_finish(writer, cache, status, summary, policy, media_run, failing=True)
 		if isinstance(exc, PLANNED_STOPS):
 			# a planned stop: the summary carries stop_reason
@@ -457,13 +469,16 @@ async def _cancel_all(tasks):
 	await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _drain(queue, record):
+def _drain(queue, record, partials=()):
+	items = []
 	while not queue.empty():
 		item = queue.get_nowait()
-		if item is None:
-			continue
+		if item is not None:
+			items.append(item)
+	items.extend((result.index, ('partial', result)) for result in partials)
+	for index, outcome in items:
 		try:
-			record(item[0], *item[1])
+			record(index, *outcome)
 		except StorageError:
 			return
 
@@ -524,6 +539,8 @@ def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 				summary.stale_histories.append(target)
 		elif entry['status'] == 'duplicate':
 			summary.duplicates.append((target, entry['alias_of']))
+		elif entry['status'] == 'partial':
+			summary.partial.append(target)
 		else:
 			summary.failed.append((target, entry.get('reason')))
 
@@ -559,6 +576,9 @@ def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 		'duplicates': len(summary.duplicates),
 		'cancelled': len(summary.cancelled)
 	}
+	if summary.partial:
+		# only when there are any, so other runs keep the counts' shape
+		counts['partial'] = len(summary.partial)
 	try:
 		writer.finish(
 			state,

@@ -335,6 +335,10 @@ in input order for deterministic aggregates:
   enrichment) work with the files storage only. Their sidecar keys (`limits`, `stop`,
   `flood_events`, `flood_events_dropped`, `parameters.enrichment`) appear only in runs that use
   them, so other runs keep the sidecar's shape.
+- Oldest-first collection (`HistoryWindow(order=OLDEST_FIRST)`, library only) also needs the files
+  storage. Its keys (`parameters.window.order`, each target's `cursor`, `top_id`, `capped` and
+  `pages`, the `partial` target status and `summary.partial`) appear only in oldest-first runs. A
+  newest-first run is paged exactly as before, and a stop still keeps none of an unfinished channel.
 - Channel files keep collected users unfiltered, except that a `User` with `is_self`
   (the collecting account) is written with `phone` set to null.
 - Cancellation/fatal errors retain completed channels and finalize their aggregates

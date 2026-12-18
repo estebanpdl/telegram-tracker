@@ -84,8 +84,8 @@ full-channel request, plus one for each chat that request lists. A run without e
 - each chat is reported as skipped metadata, with a `> Skipped metadata for chat ID: not_enriched` line on stderr;
 - `parameters.enrichment` is `false`. The key is absent in runs that enrich.
 
-**Combinations.** `limits` and `enrich=False` work with the files storage only, which is what `collect` writes. `limits`
-cannot be combined with `media`. Both refusals are a `ValueError` before the client is created.
+**Combinations.** `limits`, `enrich=False` and an `OLDEST_FIRST` window work with the files storage only, which is what
+`collect` writes. `limits` cannot be combined with `media`. Both refusals are a `ValueError` before the client is created.
 
 **Evidence.** When `limits` are given, `collection-status.json` also has:
 
@@ -96,13 +96,63 @@ cannot be combined with `media`. Both refusals are a `ValueError` before the cli
 - `flood_events`: the run's first 50 flood waits, each with `method_class`, `seconds`, `at_seconds` (from the call) and
   `action` (`waited` or `stopped`). `flood_events_dropped` counts the later ones.
 
+## Oldest-first collection
+
+```python
+window = tt.HistoryWindow(min_id=cursor, max_messages=70, order=tt.OLDEST_FIRST)
+```
+
+With `order=OLDEST_FIRST`, a target's history is collected upward from `min_id` in ID ranges:
+
+1. With `since`, one request finds the newest message before `since`, and the sweep starts above it (or above `min_id`,
+   whichever is higher).
+2. One request reads `top_id`, the newest message in the window (below `until` and `max_id`). Messages posted after it are
+   left for the next run.
+3. Each range then asks for at most 100 IDs above the last one, and never more than the messages `max_messages` still allows.
+   The sweep ends at `top_id`, or when `max_messages` messages are kept, with no request after that.
+
+So a target's history costs 1 or 2 requests plus one per range (besides resolving it, its channel request and any
+enrichment), and a capped run keeps the *oldest* messages of its window. For a
+recent sample, start close to the end: a `min_id` or `since` near the newest message. Dates are trimmed as in any window,
+and the `since`/`until` bounds assume that dates follow ID order, as the newest-first `since` does.
+
+**The cursor.** An oldest-first target that is `succeeded` or `partial` records:
+
+- `cursor`: every message of the window with an ID up to `cursor` is in this run's file. The next run's safe `min_id` is
+  `cursor`. It is never above `top_id`, so a message posted during the run is not skipped, and never at or above `max_id`, so
+  a later run with a wider window loses nothing.
+- `top_id`: the newest ID in the window when the sweep read it (`null` if the stop came before that).
+- `capped`: `true` when `max_messages` ended the sweep below `top_id`. A `succeeded` target with `capped: true` has not caught
+  up: run again from `cursor`.
+- `pages`: the ranges completed.
+
+Resume with `HistoryWindow(min_id=cursor, ..., order=OLDEST_FIRST)`, never from the highest ID in the file, and never with
+an update. Each run replaces `<channel>_messages.json`, so keep each run's file (or collect each run into its own folder): the
+union of the files is the collection. The cursor is only written to a finished `collection-status.json`, after the history
+file is replaced; a run that was killed leaves `running`.
+
+**Partial results.** When a planned stop (`request_limit`, `deadline`, `flood_wait`, `session_rejected`) interrupts an
+oldest-first target after its channel response, what the sweep covered is saved:
+
+- the history holds the window's messages up to `cursor`, and none above it;
+- the target is `partial`, with the stop's code.
+
+A stop before the channel response leaves the target `cancelled`, with no files. Cancelling the run, and any other error,
+saves nothing partial, as for every other run.
+
+**Assumptions.** The sweep relies on the server returning every message of a requested range, up to the range's `limit`.
+Messages above a range are dropped on the client side, so a server that ignores the bounds can make the sweep miss messages,
+but never puts a message above `cursor` into the file.
+
 ## Interface
 
 | Name | Kind | What it is |
 |---|---|---|
 | `collect` | coroutine function | `collect(targets, output_folder, *, client_factory, authorize, window=None, metadata_only=False, media=None, limits=None, enrich=True, concurrency=1, request_interval=0.25, max_flood_wait=60, max_retries=3)`: runs one collection and returns its `CollectionSummary`. See [Bounded runs](#bounded-runs) for `limits` and `enrich`. Raises `ValueError` (targets not canonical or repeated, unusable options), `StorageError` (a database folder) and `OutputLocked` before the client is created. A folder that cannot be created raises `StorageError` after authorization. Flood-wait, session, request-limit and deadline stops are recorded, not raised. Cancellation, storage errors and unexpected errors are raised after the folder is finalized. |
 | `CollectionSummary` | class | The result: `state`, `stop_reason`, `stop_code`, `succeeded`, `failed` (target, reason), `cancelled`, `duplicates`, `saved_messages`, `requests`, among others. |
-| `HistoryWindow` | class | Which messages are kept: `min_id`, `max_id` (exclusive), `since`, `until` (aware datetimes), `max_messages`. |
+| `HistoryWindow` | class | Which messages are kept: `min_id`, `max_id` (exclusive), `since`, `until` (aware datetimes), `max_messages`, and `order` (`NEWEST_FIRST` by default, or `OLDEST_FIRST`; see [Oldest-first collection](#oldest-first-collection)). |
+| `NEWEST_FIRST` | order | `newest_first`: page down from the newest message, as the command line does. |
+| `OLDEST_FIRST` | order | `oldest_first`: sweep up from `min_id`, with a resumable cursor. |
 | `CollectionLimits` | class | `CollectionLimits(max_requests=None, deadline=None)`: a hard request limit (a positive integer) and a deadline in seconds; `ValueError` for anything else. |
 | `normalize_target` | function | A target in canonical form (a bare username or numeric ID) from `@name` or a public `t.me/name` link. `None` for a blank value, `ValueError` for anything else. |
 | `session_file` | function | The canonical session path: absolute, links resolved, with the `.session` suffix. |
@@ -146,13 +196,15 @@ compare `started_at`, or collect into a fresh folder. Its keys:
 
 - `format` (1), `state`, `started_at`, `finished_at`;
 - `stop_reason` (text) and `stop_code` (a run stop code below, `null` unless the run stopped early);
-- `parameters`, `summary` (counts) and `requests` (per-class request statistics);
+- `parameters`, `summary` (counts, with `partial` only when a target is partial) and `requests` (per-class request
+  statistics);
 - `profile_name`, `profile_id` and `account_checks`;
 - `media`, when media are downloaded;
 - `limits`, `stop`, `flood_events` and `flood_events_dropped`, when `limits` are given (see [Bounded runs](#bounded-runs));
 - `targets`: one entry per target, in input order, with `input` and `status`. Depending on the outcome
   it also has `channel_id`, `history`, `messages`, `stale_history` (metadata only), `alias_of`, and
-  `reason` with `reason_code`.
+  `reason` with `reason_code`. An oldest-first target that is `succeeded` or `partial` also has `cursor`,
+  `top_id`, `capped` and `pages` (see [Oldest-first collection](#oldest-first-collection)).
 
 A consumer relies on the codes, not the texts: `reason` and `stop_reason` are for people and may
 change wording in any release. Codes are never renamed or removed within a major version. New codes
@@ -174,9 +226,11 @@ can be added in a minor version, so a reader should treat an unknown code as a f
 | `succeeded` | Collected and saved. |
 | `failed` | Failed on its own; `reason` and `reason_code` say why. |
 | `duplicate` | Resolved to the same channel as an earlier target (`alias_of`). |
+| `partial` | Oldest-first only: a planned stop interrupted it after its channel response. Its history holds what the sweep covered up to `cursor`; its `reason_code` is the run's `stop_code`, and it has no `reason`. |
 | `cancelled` | Not finished when the run stopped; its `reason_code` is the run's `stop_code`, and it has no `reason`. |
 
-A reader that takes only `succeeded` targets never reads an unfinished channel.
+A reader that takes only `succeeded` targets never reads an unfinished channel. A reader of `partial` targets
+takes their messages up to `cursor` and resumes from it.
 
 ### Target reason codes
 

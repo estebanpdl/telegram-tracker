@@ -140,7 +140,9 @@ class CollectionSummary:
 	replaced although they belonged to another profile. `media` is the
 	sidecar's media block of a run with media downloads, else None.
 	`state` is the run's final state (complete, partial, or interrupted)
-	and `stop_code` the code of `stop_reason` (see run_stop).
+	and `stop_code` the code of `stop_reason` (see run_stop). `partial`
+	lists the oldest-first targets a planned stop interrupted, saved with
+	what they covered up to their cursor.
 	'''
 	requested: list
 	output_folder: str
@@ -161,6 +163,7 @@ class CollectionSummary:
 	media: dict | None = None
 	state: str | None = None
 	stop_code: str | None = None
+	partial: list = field(default_factory=list)
 
 
 def run_stop(exc):
