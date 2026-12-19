@@ -43,6 +43,12 @@ WARN_LIST_LIMIT = 10
 # Default channel workers for --batch-file; a single channel runs at 1
 BATCH_CONCURRENCY = 3
 
+# how an oldest-first channel is collected further (each run replaces its file)
+RESUME_HINT = (
+	'continue with --oldest-first --min-id CURSOR, the cursor in collection-status.json, '
+	'and a new --output'
+)
+
 
 def window_bounds(args, parser):
 	'''
@@ -230,7 +236,9 @@ def run_collect(args, parser, *, legacy, client_factory=None, authorize=None):
 			if note is not None:
 				print(f'> Note: {note}', file=sys.stderr)
 		confirmed = None
-		if bounds and not metadata_only:
+		# an oldest-first run can save a subset (a stop keeps what it covered),
+		# so it asks before replacing like any window run
+		if (bounds or 'oldest_first' in bounded) and not metadata_only:
 			assume_yes = args.get('yes', False)
 			existing = destination.saved_histories(targets)
 			stop = confirm_replaced_histories(existing, output_folder, legacy=legacy, assume_yes=assume_yes)
@@ -341,6 +349,12 @@ def run_collect(args, parser, *, legacy, client_factory=None, authorize=None):
 			+ ', '.join(summary.stale_histories) + '\n'
 		)
 	print_messages(summary.saved_messages)
+	if summary.capped:
+		# only oldest-first runs record capped targets
+		print(
+			f'> {len(summary.capped)} target(s) reached --max-messages before their newest message '
+			f'({RESUME_HINT}): ' + list_names(summary.capped) + '\n'
+		)
 	media_problems = print_media(summary.media, summary.stop_reason)
 
 	if summary.stop_reason:
@@ -348,8 +362,8 @@ def run_collect(args, parser, *, legacy, client_factory=None, authorize=None):
 	if summary.partial:
 		# only oldest-first runs have partial targets
 		print(
-			f'> {len(summary.partial)} target(s) saved up to their cursor (partial; continue with '
-			'--min-id CURSOR from collection-status.json): ' + list_names(summary.partial),
+			f'> {len(summary.partial)} target(s) saved up to their cursor (partial; {RESUME_HINT}): '
+			+ list_names(summary.partial),
 			file=sys.stderr
 		)
 	if summary.cancelled:

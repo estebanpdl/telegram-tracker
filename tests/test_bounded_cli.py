@@ -24,6 +24,8 @@ import offline_guard
 import source_path  # noqa: F401  (imports telegram_tracker from src)
 import virtual_time
 
+from telethon import errors
+
 from fakes import FakeTelegramClient, FixtureWorld, load_world_raw
 
 from telegram_tracker import cli, collector
@@ -215,7 +217,7 @@ class BoundedRunTests(BoundedCliCase):
 		self.assertEqual(code, 1)
 		entry = self.status()['targets'][0]
 		self.assertEqual((entry['status'], entry['reason_code'], entry['cursor']), ('partial', 'request_limit', 250))
-		self.assertIn('1 target(s) saved up to their cursor (partial; continue with --min-id CURSOR', err)
+		self.assertIn('1 target(s) saved up to their cursor (partial; continue with --oldest-first --min-id CURSOR', err)
 		self.assertIn('Collected 0 of 1 targets', out)
 
 	def test_the_deadline_counts_from_the_start_of_the_run(self):
@@ -242,6 +244,78 @@ class BoundedRunTests(BoundedCliCase):
 		with open(path, 'w', encoding='utf-8') as fh:
 			fh.write('\n'.join(targets) + '\n')
 		return path
+
+
+class ReplaceConfirmationTests(BoundedCliCase):
+	'''
+	An oldest-first run can save a subset of a channel (a stop keeps what it
+	covered), so it asks before replacing a saved history, as a window run
+	does: without a terminal and without --yes it stops with exit 2.
+	'''
+
+	def setUp(self):
+		super().setUp()
+		self.client = FakeTelegramClient(FixtureWorld(raw=big_world()), page_size=100)
+		code, _, err = self.run_cli(['collect', '--telegram-channel', 'alpha_fx', '-o', self.out])
+		self.assertEqual(code, 0, err)
+		self.assertEqual(self.saved(), 260)
+		self.created = 0
+
+	def saved(self):
+		with open(os.path.join(self.out, 'alpha_fx', 'alpha_fx_messages.json'), encoding='utf-8') as fh:
+			return len(json.load(fh)['messages'])
+
+	def runs(self):
+		'''
+		(label, flags, client) of the oldest-first runs that stop after one
+		range, with and without a limit.
+		'''
+		flood = FakeTelegramClient(FixtureWorld(raw=big_world()), page_size=100)
+		flood.script('GetHistoryRequest', None, None, errors.FloodWaitError(request=None, capture=999))
+		return (
+			('request limit', ['--max-requests', '4'], FakeTelegramClient(FixtureWorld(raw=big_world()), page_size=100)),
+			('flood wait, no limits', [], flood),
+		)
+
+	def collect(self, client, *flags, stdin=''):
+		self.client = client
+		with mock.patch('sys.stdin', io.StringIO(stdin)):
+			return self.run_cli(['collect', '--telegram-channel', 'alpha_fx', '-o', self.out, '--oldest-first', '--no-enrichment', *flags])
+
+	def test_without_yes_the_saved_history_is_not_replaced(self):
+		for label, flags, client in self.runs():
+			with self.subTest(label):
+				code, _, err = self.collect(client, *flags)
+				self.assertEqual(code, 2, err)
+				self.assertIn('> Not replaced: input is not a terminal', err)
+				self.assertIn('this filtered run replaces the saved messages of 1 channel(s)', err)
+				self.assertEqual(self.saved(), 260)
+				self.assertEqual(self.created, 0)
+
+	def test_with_yes_the_partial_run_replaces_it(self):
+		for label, flags, client in self.runs():
+			with self.subTest(label):
+				code, _, err = self.collect(client, *flags, '--yes')
+				self.assertEqual(code, 1, err)
+				self.assertEqual(self.status()['targets'][0]['status'], 'partial')
+				self.assertEqual(self.saved(), 100)
+				self.assertIn('continue with --oldest-first --min-id CURSOR', err)
+				self.assertIn('and a new --output', err)
+
+	def test_a_capped_run_is_listed_with_how_to_continue(self):
+		self.client = FakeTelegramClient(FixtureWorld(raw=big_world()), page_size=100)
+		code, out, err = self.run_cli([
+			'collect', '--telegram-channel', 'alpha_fx', '-o', os.path.join(self.tmp, 'fresh'), '--oldest-first',
+			'--max-messages', '30'
+		])
+		self.assertEqual(code, 0, err)
+		self.assertIn('1 target(s) reached --max-messages before their newest message', out)
+		self.assertIn('continue with --oldest-first --min-id CURSOR', out)
+		code, out, _ = self.run_cli([
+			'collect', '--telegram-channel', 'alpha_fx', '-o', os.path.join(self.tmp, 'whole'), '--oldest-first'
+		])
+		self.assertEqual(code, 0)
+		self.assertNotIn('reached --max-messages', out)
 
 
 class HelpTests(BoundedCliCase):

@@ -537,6 +537,8 @@ def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 				summary.collected_in_full.append(target)
 			if entry.get('stale_history'):
 				summary.stale_histories.append(target)
+			if entry.get('capped'):
+				summary.capped.append(target)
 		elif entry['status'] == 'duplicate':
 			summary.duplicates.append((target, entry['alias_of']))
 		elif entry['status'] == 'partial':

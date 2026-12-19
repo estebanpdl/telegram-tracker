@@ -386,10 +386,10 @@ A run that reaches `--max-requests` or `--deadline` stops like a flood-wait stop
 
 **Resuming with `--oldest-first`:**
 
-- Each channel's entry in `collection-status.json` records `cursor`. Every message up to it is in this run's file, so the next run continues with `--min-id CURSOR`.
+- Each channel's entry in `collection-status.json` records `cursor`. Every message up to it is in this run's file, so the next run continues with `--oldest-first --min-id CURSOR`. A run that reached `--max-messages` before the newest message is listed in the summary as capped.
 - `capped: true` means `--max-messages` ended the run before the newest message; run again from the cursor.
 - When a run stops early, each channel it had started is saved up to its cursor with status `partial`. The summary lists these channels, and the exit code is 1.
-- Each run replaces `<channel>_messages.json`, so **use a new `--output` for each resumed run, or keep each file**; together they hold the channel. A resumed run into the same folder asks before replacing, as any window run does, unless `--yes` is given.
+- Each run replaces `<channel>_messages.json`, so **use a new `--output` for each resumed run, or keep each file**; together they hold the channel. Every `--oldest-first` run into a folder that already holds a channel's history asks before replacing it, as a window run does, unless `--yes` is given; without a terminal to answer, it stops with exit code 2.
 
 ```
 # the oldest 500 messages, then the next 500 from the recorded cursor

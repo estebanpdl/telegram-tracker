@@ -289,10 +289,11 @@ def add_collect_arguments(parser, prog=SCRIPT_PROG):
 		help='Collect each history upward from --min-id (or --since) in id ranges, '
 			'so --max-messages keeps the oldest messages, and record a cursor per '
 			'channel in collection-status.json: the next run continues with '
-			'--min-id CURSOR. A run that stops early saves what each started '
-			'channel covered (status partial). Each run replaces '
+			'--oldest-first --min-id CURSOR. A run that stops early saves what each '
+			'started channel covered (status partial). Each run replaces '
 			'<channel>_messages.json: use a new --output for each resumed run, or '
-			'keep each file.'
+			'keep each file. Like a window run, it asks before replacing a saved '
+			'history (--yes for scripts).'
 	)
 	bounded.add_argument(
 		'--no-enrichment',
