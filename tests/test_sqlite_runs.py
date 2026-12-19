@@ -92,7 +92,7 @@ class SnapshotTests(TwoSinkCase):
 					self.assertEqual(raw, to_json_text(message))
 				stored += 1
 		self.assertEqual(stored, 3)
-		self.assertEqual(os.listdir(self.out), ['collection-status.json', 'telegram-tracker.sqlite3'])
+		self.assertEqual(sorted(os.listdir(self.out)), ['collection-status.json', 'telegram-tracker.sqlite3'])
 		self.assertIntact()
 
 	async def test_run_and_targets_mirror_the_sidecar(self):
