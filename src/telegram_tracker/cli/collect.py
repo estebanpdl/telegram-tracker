@@ -236,7 +236,7 @@ def run_collect(args, parser, *, legacy, client_factory=None, authorize=None):
 			if note is not None:
 				print(f'> Note: {note}', file=sys.stderr)
 		confirmed = None
-		# an oldest-first run can save a subset (a stop keeps what it covered),
+		# an oldest-first run can save a subset (a planned stop keeps what it covered),
 		# so it asks before replacing like any window run
 		if (bounds or 'oldest_first' in bounded) and not metadata_only:
 			assume_yes = args.get('yes', False)

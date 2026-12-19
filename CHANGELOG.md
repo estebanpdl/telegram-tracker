@@ -14,7 +14,7 @@ Licensed under Apache-2.0 ([LICENSE](LICENSE)).
 - Bounded collection, in the library and as opt-in `collect` options:
   - a request limit (`--max-requests`) and a run deadline (`--deadline`), both checked before every collector request (connecting, login, the account check and disconnecting are outside them, so a run can end after its deadline);
   - oldest-first history collection (`--oldest-first`), with a resumable cursor for each collected or partial channel;
-  - partial results for oldest-first channels, saved up to their cursor when a run stops early.
+  - partial results for oldest-first channels, saved up to their cursor when a planned stop (a request limit, a deadline, a flood wait or a rejected session) ends the run.
 - An option to skip the enrichment of discovered chats (`--no-enrichment`).
 - Stable codes in `collection-status.json`, next to the unchanged texts: `stop_code` for every run, and `reason_code` for each failed, cancelled or partial target. A run with a request limit or deadline also records request-limit and flood-wait evidence (`limits`, `stop`, `flood_events`).
 

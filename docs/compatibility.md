@@ -303,7 +303,7 @@ the help gains only their group. Bad values, `--update` with the limits or
 `--oldest-first`, the limits with `--include-media`, `--oldest-first` with metadata
 only, and any of them with database storage all exit 2 before credentials are
 read. An `--oldest-first` run, with or without window options, asks before replacing
-saved histories like a window run (a stop can save a subset). A run stopped by a limit
+saved histories like a window run (a planned stop can save a subset). A run stopped by a limit
 exits 1 like a flood-wait stop. Partial (oldest-first) targets are listed on stderr
 and are not counted as collected; capped ones are listed on stdout.
 

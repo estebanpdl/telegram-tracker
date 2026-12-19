@@ -103,7 +103,7 @@ example to switch data centers, so a caller stating an allowance in wire request
 **Evidence.** When `limits` are given, `collection-status.json` also has:
 
 - `limits`: `max_requests`, `requests_used` (attempts sent, the sum of the per-class `requests`), `deadline_seconds`, and
-  `elapsed_seconds` from the call to the end of the run;
+  `elapsed_seconds` from the start of the run until the status file was written (before disconnecting);
 - `stop`: `null` unless the run stopped early. Otherwise it has `code` (the `stop_code`), and for `flood_wait` also `cause`
   (`over_max_flood_wait`, `retries_exhausted` or `past_deadline`), `method_class` and `seconds`;
 - `flood_events`: the run's first 50 flood waits, each with `method_class`, `seconds`, `at_seconds` (from the call) and
@@ -142,7 +142,8 @@ recent sample, start close to the end: a `min_id` or `since` near the newest mes
 and the `since`/`until` bounds assume that dates follow ID order, as the newest-first `since` does.
 
 **The cursor.** The cursor applies to history collection. An oldest-first target that is `succeeded` or `partial` records the
-keys below. A `cancelled` target (stopped before its channel response) has none. A metadata-only call ignores the window
+keys below. A `cancelled` target has none (see [Partial results](#oldest-first-collection) for when an unfinished target is
+`partial` and when it is `cancelled`). A metadata-only call ignores the window
 (`parameters.window` is `null`) and records no cursor.
 
 - `cursor`: every message of the window with an ID up to `cursor` is in this run's file. The next run's safe `min_id` is

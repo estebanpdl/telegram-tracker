@@ -248,7 +248,7 @@ class BoundedRunTests(BoundedCliCase):
 
 class ReplaceConfirmationTests(BoundedCliCase):
 	'''
-	An oldest-first run can save a subset of a channel (a stop keeps what it
+	An oldest-first run can save a subset of a channel (a planned stop keeps what it
 	covered), so it asks before replacing a saved history, as a window run
 	does: without a terminal and without --yes it stops with exit 2.
 	'''
