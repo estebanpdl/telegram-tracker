@@ -258,6 +258,49 @@ def add_collect_arguments(parser, prog=SCRIPT_PROG):
 			'error, 0-10 (default: 3).'
 	)
 
+	bounded = parser.add_argument_group(
+		'bounded collection',
+		'Optional bounds for unattended runs, all off by default. They need the '
+		'files storage; --max-requests, --deadline and --oldest-first are not '
+		'allowed with --update. A run that reaches '
+		'--max-requests or --deadline stops like a flood-wait stop: completed '
+		'channels are kept, collection-status.json says interrupted with its '
+		'stop_code (request_limit or deadline), and the exit code is 1.'
+	)
+	bounded.add_argument(
+		'--max-requests',
+		type=bounded_int(1, 100000),
+		metavar='N',
+		help='At most N policy attempts in the run, 1-100000: resolving, channel, '
+			'history and metadata requests and their retries (not login or the '
+			'account check). Not allowed with --include-media.'
+	)
+	bounded.add_argument(
+		'--deadline',
+		type=bounded_float(1, 86400),
+		metavar='SECONDS',
+		help='Send no request once SECONDS have passed since the run started, '
+			'1-86400; a wait or retry that would end later stops the run at once. '
+			'Login counts toward the time. Not allowed with --include-media.'
+	)
+	bounded.add_argument(
+		'--oldest-first',
+		action='store_true',
+		help='Collect each history upward from --min-id (or --since) in id ranges, '
+			'so --max-messages keeps the oldest messages, and record a cursor per '
+			'channel in collection-status.json: the next run continues with '
+			'--min-id CURSOR. A run that stops early saves what each started '
+			'channel covered (status partial). Each run replaces '
+			'<channel>_messages.json: use a new --output for each resumed run, or '
+			'keep each file.'
+	)
+	bounded.add_argument(
+		'--no-enrichment',
+		action='store_true',
+		help='Do not request the metadata of chats found in the collected '
+			'messages; collected_chats.csv gets no rows for them.'
+	)
+
 	login = parser.add_argument_group(
 		'session and credentials',
 		f'Which Telegram session and app credentials to use; '

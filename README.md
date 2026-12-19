@@ -37,6 +37,7 @@ Contents:
 - [Commands](#commands)
 - [Collecting channels](#collecting-channels)
 - [Collecting part of a history](#collecting-part-of-a-history)
+- [Bounded and resumable collection](#bounded-and-resumable-collection)
 - [Updating saved histories](#updating-saved-histories---update)
 - [Batches, concurrency, and rate limits](#batches-concurrency-and-rate-limits)
 - [Output files](#output-files)
@@ -369,6 +370,34 @@ Known limits:
 - Pages are kept whole, so the `chats` and `users` of the page that crosses a bound can include entries referenced only by excluded messages.
 - `--since` stops paging at the first page older than the date. This assumes message dates follow id order, which imported histories can break.
 - `count` in the saved JSON (`collected_actions` in the dataset) is Telegram's total for the channel, not the number of messages saved.
+
+## Bounded and resumable collection
+
+Four `collect` options are meant for unattended runs. They are all off by default, and without them a run behaves exactly as before. They need the files storage: with `--storage sqlite` or `both`, or in a folder that holds a database, they are refused with exit code 2. `--max-requests`, `--deadline` and `--oldest-first` are not allowed with `--update`.
+
+| Option | Effect |
+|---|---|
+| `--max-requests N` | At most N policy attempts in the run: resolving, channel, history and metadata requests, and their retries. Login and the account check are not counted. Not allowed with `--include-media`. |
+| `--deadline SECONDS` | No request once SECONDS have passed since the run started; login counts toward the time. A wait or retry that would end later stops the run at once. Not allowed with `--include-media`. |
+| `--oldest-first` | Collect each history upward from `--min-id` (or `--since`), so that `--max-messages` keeps the oldest messages, and record a cursor to resume from. Not allowed with `--limit-download-to-channel-metadata`. |
+| `--no-enrichment` | Send no metadata request for the chats found in the messages; `collected_chats.csv` gets no rows for them. |
+
+A run that reaches `--max-requests` or `--deadline` stops like a flood-wait stop. Completed channels are kept, `collection-status.json` says `interrupted` with `stop_code` `request_limit` or `deadline`, and the exit code is 1.
+
+**Resuming with `--oldest-first`:**
+
+- Each channel's entry in `collection-status.json` records `cursor`. Every message up to it is in this run's file, so the next run continues with `--min-id CURSOR`.
+- `capped: true` means `--max-messages` ended the run before the newest message; run again from the cursor.
+- When a run stops early, each channel it had started is saved up to its cursor with status `partial`. The summary lists these channels, and the exit code is 1.
+- Each run replaces `<channel>_messages.json`, so **use a new `--output` for each resumed run, or keep each file**; together they hold the channel. A resumed run into the same folder asks before replacing, as any window run does, unless `--yes` is given.
+
+```
+# the oldest 500 messages, then the next 500 from the recorded cursor
+python main.py collect --telegram-channel example_channel --oldest-first --max-messages 500 -o ./output/batch-1
+python main.py collect --telegram-channel example_channel --oldest-first --max-messages 500 --min-id CURSOR -o ./output/batch-2
+```
+
+To run collections from Python, with the same options, see [docs/library.md](docs/library.md).
 
 ## Updating saved histories (`--update`)
 

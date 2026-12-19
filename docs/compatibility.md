@@ -296,6 +296,15 @@ unchanged; absent history causes full collection. Malformed saved history fails
 that target without replacement.
 Updates do not refresh earlier edited or deleted Telegram posts.
 
+`collect` also takes four opt-in bounded-collection flags: `--max-requests`,
+`--deadline`, `--oldest-first` and `--no-enrichment`. The legacy form does not.
+Without them, the arguments, help defaults, output and exit codes are those of 1.0.1;
+the help gains only their group. Bad values, `--update` with the limits or
+`--oldest-first`, the limits with `--include-media`, `--oldest-first` with metadata
+only, and any of them with database storage all exit 2 before credentials are
+read. A run stopped by a limit exits 1 like a flood-wait stop. Partial
+(oldest-first) targets are listed on stderr and are not counted as collected.
+
 ## Collection and persistence
 
 One event loop owns one client/session, including creation, connection, login,
