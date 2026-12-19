@@ -378,7 +378,7 @@ Four `collect` options are meant for unattended runs. They are all off by defaul
 | Option | Effect |
 |---|---|
 | `--max-requests N` | At most N policy attempts in the run: resolving, channel, history and metadata requests, and their retries. Login and the account check are not counted. Not allowed with `--include-media`. |
-| `--deadline SECONDS` | No request once SECONDS have passed since the run started; login counts toward the time. A wait or retry that would end later stops the run at once. Not allowed with `--include-media`. |
+| `--deadline SECONDS` | No collector request (resolving, channel, history or metadata) once SECONDS have passed since the run started. A wait or retry that would end later stops the run at once. Connecting, login, the account check and disconnecting are outside the limit: they count toward the time but are never cut short, so the command can end after the deadline. Not allowed with `--include-media`. |
 | `--oldest-first` | Collect each history upward from `--min-id` (or `--since`), so that `--max-messages` keeps the oldest messages, and record a cursor to resume from. Not allowed with `--limit-download-to-channel-metadata`. |
 | `--no-enrichment` | Send no metadata request for the chats found in the messages; `collected_chats.csv` gets no rows for them. |
 
@@ -386,9 +386,9 @@ A run that reaches `--max-requests` or `--deadline` stops like a flood-wait stop
 
 **Resuming with `--oldest-first`:**
 
-- Each channel's entry in `collection-status.json` records `cursor`. Every message up to it is in this run's file, so the next run continues with `--oldest-first --min-id CURSOR`. A run that reached `--max-messages` before the newest message is listed in the summary as capped.
+- Each channel that was collected (`succeeded`) or saved in part (`partial`) records `cursor` in its `collection-status.json` entry. Every message up to it is in this run's file, so the next run continues with `--oldest-first --min-id CURSOR`. A run that reached `--max-messages` before the newest message is listed in the summary as capped.
 - `capped: true` means `--max-messages` ended the run before the newest message; run again from the cursor.
-- When a run stops early, each channel it had started is saved up to its cursor with status `partial`. The summary lists these channels, and the exit code is 1.
+- When a run stops early, each channel that had received its channel response is saved up to its cursor with status `partial`. A channel stopped before that is `cancelled`, with no cursor and no files. The summary lists the partial channels, and the exit code is 1.
 - Each run replaces `<channel>_messages.json`, so **use a new `--output` for each resumed run, or keep each file**; together they hold the channel. Every `--oldest-first` run into a folder that already holds a channel's history asks before replacing it, as a window run does, unless `--yes` is given; without a terminal to answer, it stops with exit code 2.
 
 ```

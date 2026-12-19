@@ -339,15 +339,16 @@ in input order for deterministic aggregates:
   records the messages it added (`new_messages`), and the summary prints both after its
   earlier lines.
 - Every run's `collection-status.json` also has `stop_code` beside `stop_reason`, and each
-  failed or cancelled target a `reason_code` beside its `reason` (a cancelled target has no
-  `reason`; its code is the run's `stop_code`). The texts are unchanged and `format` stays 1.
+  failed, cancelled or partial target a `reason_code` beside its `reason` (a cancelled or partial
+  target has no `reason`; its code is the run's `stop_code`). The texts are unchanged and `format` stays 1.
   The codes are listed in [library.md](library.md); the database records the texts only.
-- The library's bounded options (a request limit and a deadline, `CollectionLimits`, and skipping
-  enrichment) work with the files storage only. Their sidecar keys (`limits`, `stop`,
+- The bounded options (a request limit, a deadline and skipping enrichment: `CollectionLimits` and
+  `enrich=False` in the library, `collect --max-requests`, `--deadline` and `--no-enrichment` on the
+  command line) work with the files storage only. Their sidecar keys (`limits`, `stop`,
   `flood_events`, `flood_events_dropped`, `parameters.enrichment`) appear only in runs that use
   them, so other runs keep the sidecar's shape.
-- Oldest-first collection (`HistoryWindow(order=OLDEST_FIRST)`, library only) also needs the files
-  storage. Its keys (`parameters.window.order`, each target's `cursor`, `top_id`, `capped` and
+- Oldest-first collection (`collect --oldest-first`, or `HistoryWindow(order=OLDEST_FIRST)` in the
+  library) also needs the files storage. Its keys (`parameters.window.order`, each target's `cursor`, `top_id`, `capped` and
   `pages`, the `partial` target status and `summary.partial`) appear only in oldest-first runs. A
   newest-first run is paged exactly as before, and a stop still keeps none of an unfinished channel.
 - Channel files keep collected users unfiltered, except that a `User` with `is_self`

@@ -279,18 +279,20 @@ def add_collect_arguments(parser, prog=SCRIPT_PROG):
 		'--deadline',
 		type=bounded_float(1, 86400),
 		metavar='SECONDS',
-		help='Send no request once SECONDS have passed since the run started, '
-			'1-86400; a wait or retry that would end later stops the run at once. '
-			'Login counts toward the time. Not allowed with --include-media.'
+		help='Send no collector request once SECONDS have passed since the run '
+			'started, 1-86400; a wait or retry that would end later stops the run at '
+			'once. Connecting, login, the account check and disconnecting are not cut '
+			'short, so the command can end later. Not allowed with --include-media.'
 	)
 	bounded.add_argument(
 		'--oldest-first',
 		action='store_true',
 		help='Collect each history upward from --min-id (or --since) in id ranges, '
-			'so --max-messages keeps the oldest messages, and record a cursor per '
-			'channel in collection-status.json: the next run continues with '
-			'--oldest-first --min-id CURSOR. A run that stops early saves what each '
-			'started channel covered (status partial). Each run replaces '
+			'so --max-messages keeps the oldest messages, and record a cursor for each '
+			'collected or partial channel in collection-status.json: the next run '
+			'continues with --oldest-first --min-id CURSOR. A run that stops early '
+			'saves what each channel covered after its channel response (status '
+			'partial); one stopped before that is cancelled, with no cursor. Each run replaces '
 			'<channel>_messages.json: use a new --output for each resumed run, or '
 			'keep each file. Like a window run, it asks before replacing a saved '
 			'history (--yes for scripts).'

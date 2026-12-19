@@ -137,7 +137,8 @@ async def collect(
 		--limit-download-to-channel-metadata` and `--include-media`
 		(media: a MediaSelection)
 	limits -> CollectionLimits: a hard request limit and a deadline,
-		checked before every request; reaching either stops the run
+		checked before every collector attempt (connecting, authorize and
+		disconnecting are outside them); reaching either stops the run
 		(stop_code request_limit or deadline). Not with media.
 	enrich -> False: discovered chats are not enriched (no request for
 		them); they are reported as skipped metadata

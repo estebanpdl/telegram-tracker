@@ -68,16 +68,19 @@ have been sent, the next one is refused and the run stops with `stop_code` `requ
 
 **`deadline`** is in seconds from the call to `collect`:
 
-- Nothing is sent at or after it.
+- The collector sends no attempt at or after it.
 - A spacing wait, flood wait or retry backoff that would end at or after it stops the run at once, instead of sleeping.
-- Each request's timeout is cut to the time left.
+- Each attempt's timeout is cut to the time left.
 
-The run stops with `stop_code` `deadline`, or `flood_wait` when a flood wait ran past the deadline. Connecting and `authorize`
-count toward the time but are not cut short, so a run ends by the deadline plus the time it takes to write its files, unless
-connecting or `authorize` alone take longer.
+The run stops with `stop_code` `deadline`, or `flood_wait` when a flood wait ran past the deadline. The deadline bounds the
+collector's attempts, not the whole call. Connecting, `authorize` and disconnecting run outside the request policy: they count
+toward the time but are never cut short. `collect` returns after the run has written its files and disconnected, which can be
+later than the deadline.
 
 A limit stop is planned, like a flood-wait stop. Channels completed before it are written and the aggregate files are
-finalized from them. Unfinished targets are `cancelled` with the stop's code, the state is `interrupted`, and `collect` returns.
+finalized from them. Unfinished targets are `cancelled` with the stop's code, except an oldest-first target interrupted after
+its channel response, which is saved as `partial` (see [Oldest-first collection](#oldest-first-collection)). The state is
+`interrupted`, and `collect` returns.
 
 **`enrich=False`** skips enrichment. Normally each public chat seen in a channel response or a history page costs one
 full-channel request, plus one for each chat that request lists. A run without enrichment sends none of them:
@@ -88,7 +91,8 @@ full-channel request, plus one for each chat that request lists. A run without e
 - `parameters.enrichment` is `false`. The key is absent in runs that enrich.
 
 **Combinations.** `limits`, `enrich=False` and an `OLDEST_FIRST` window work with the files storage only, which is what
-`collect` writes. `limits` cannot be combined with `media`. Both refusals are a `ValueError` before the client is created.
+`collect` writes: an output folder recorded for database storage is refused with `StorageError`, as for every `collect` call.
+`limits` cannot be combined with `media`: that is a `ValueError`. Both are raised before the client is created.
 
 **On the command line**, the same options are the opt-in `collect` flags `--max-requests`, `--deadline`, `--oldest-first`
 and `--no-enrichment` (see the README). They write the same `collection-status.json` keys.
@@ -137,12 +141,15 @@ enrichment), and a capped run keeps the *oldest* messages of its window. For a
 recent sample, start close to the end: a `min_id` or `since` near the newest message. Dates are trimmed as in any window,
 and the `since`/`until` bounds assume that dates follow ID order, as the newest-first `since` does.
 
-**The cursor.** An oldest-first target that is `succeeded` or `partial` records:
+**The cursor.** The cursor applies to history collection. An oldest-first target that is `succeeded` or `partial` records the
+keys below. A `cancelled` target (stopped before its channel response) has none. A metadata-only call ignores the window
+(`parameters.window` is `null`) and records no cursor.
 
 - `cursor`: every message of the window with an ID up to `cursor` is in this run's file. The next run's safe `min_id` is
   `cursor`. It is never above `top_id`, so a message posted during the run is not skipped, and never at or above `max_id`, so
   a later run with a wider window loses nothing.
-- `top_id`: the newest ID in the window when the sweep read it (`null` if the stop came before that).
+- `top_id`: the newest ID in the window when the sweep read it (`null` if the stop came before that). When the window holds no
+  message above the sweep's lower bound (`min_id`, or the `since` anchor), `top_id` is that lower bound, and so is `cursor`.
 - `capped`: `true` when `max_messages` ended the sweep below `top_id`. A `succeeded` target with `capped: true` has not caught
   up: run again from `cursor`.
 - `pages`: the ranges completed.
