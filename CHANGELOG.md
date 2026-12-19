@@ -2,6 +2,30 @@
 
 All notable changes to Telegram Tracker are listed here.
 
+## [1.1.0] - 2026-12-19
+
+A minor release for unattended, bounded collection. Data folders, databases, credentials and sessions from 1.0.x are used as they are. Without the new options, every command behaves as before.
+
+Licensed under Apache-2.0 ([LICENSE](LICENSE)).
+
+### Added
+
+- A documented library interface, `telegram_tracker.library`, for running collections from Python without a terminal. It covers `collect`, the history window, the session lease and client helpers, and the stable codes. It follows semantic versioning; see [docs/library.md](docs/library.md).
+- Bounded collection, in the library and as opt-in `collect` options:
+  - a request limit (`--max-requests`) and a run deadline (`--deadline`), both checked before every request;
+  - oldest-first history collection (`--oldest-first`), with a resumable cursor per channel;
+  - partial results for oldest-first channels, saved up to their cursor when a run stops early.
+- An option to skip the enrichment of discovered chats (`--no-enrichment`).
+- Stable codes in `collection-status.json`, next to the unchanged texts: `stop_code` for every run, and `reason_code` for each failed or cancelled target. A run with a request limit or deadline also records request-limit and flood-wait evidence (`limits`, `stop`, `flood_events`).
+
+### Changed
+
+- The source distribution includes the `docs/` folder.
+
+### Unchanged
+
+- Without the new options: CLI behaviour and output, collection file formats and the SQLite schema. The new options work with the files storage only.
+
 ## [1.0.1] - 2026-11-11
 
 A bug-fix release. Data folders, databases, credentials and sessions from 1.0.0 are used as they are, and the commands behave the same except for the refusal below.

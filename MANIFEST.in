@@ -1,2 +1,3 @@
 include CHANGELOG.md
+graft docs
 prune tests

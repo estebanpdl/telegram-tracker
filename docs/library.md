@@ -22,17 +22,20 @@ async def authorized(client):
         raise PermissionError('the session is not logged in')
 
 
-async def collect(api_id, api_hash):
-    session = tt.session_file('/srv/worker/worker.session')
+async def collect(session_path, output, api_id, api_hash):
+    session = tt.session_file(session_path)
     with tt.SessionLease(session):
         summary = await tt.collect(
-            ['some_channel'], '/srv/worker/output',
+            ['some_channel'], output,
             client_factory=lambda: tt.create_client(session, api_id, api_hash),
             authorize=authorized,
             window=tt.HistoryWindow(min_id=1200),
         )
     return summary.state, summary.stop_code
 ```
+
+The examples in this document run as written in the project's tests (with a fake client), with the caller's
+`session_path`, `output` folder and app credentials.
 
 - Log the session in once with the command line (`auth login --session PATH`).
 - Hold `SessionLease` around every use of the session. A command-line run on the same session
@@ -46,7 +49,7 @@ async def collect(api_id, api_hash):
 
 ```python
 summary = await tt.collect(
-    ['some_channel'], '/srv/worker/output',
+    ['some_channel'], output,
     client_factory=lambda: tt.create_client(session, api_id, api_hash),
     authorize=authorized,
     window=tt.HistoryWindow(min_id=1200),
@@ -87,11 +90,17 @@ full-channel request, plus one for each chat that request lists. A run without e
 **Combinations.** `limits`, `enrich=False` and an `OLDEST_FIRST` window work with the files storage only, which is what
 `collect` writes. `limits` cannot be combined with `media`. Both refusals are a `ValueError` before the client is created.
 
+**On the command line**, the same options are the opt-in `collect` flags `--max-requests`, `--deadline`, `--oldest-first`
+and `--no-enrichment` (see the README). They write the same `collection-status.json` keys.
+
+**Wire requests.** A limit counts the collector's attempts. Telethon can send more on its own within one attempt, for
+example to switch data centers, so a caller stating an allowance in wire requests should leave room above `max_requests`.
+
 **Evidence.** When `limits` are given, `collection-status.json` also has:
 
 - `limits`: `max_requests`, `requests_used` (attempts sent, the sum of the per-class `requests`), `deadline_seconds`, and
   `elapsed_seconds` from the call to the end of the run;
-- `stop`: `null` unless the run stopped early. Otherwise it is `{"code": ...}`, and for `flood_wait` it also has `cause`
+- `stop`: `null` unless the run stopped early. Otherwise it has `code` (the `stop_code`), and for `flood_wait` also `cause`
   (`over_max_flood_wait`, `retries_exhausted` or `past_deadline`), `method_class` and `seconds`;
 - `flood_events`: the run's first 50 flood waits, each with `method_class`, `seconds`, `at_seconds` (from the call) and
   `action` (`waited` or `stopped`). `flood_events_dropped` counts the later ones.
@@ -99,7 +108,19 @@ full-channel request, plus one for each chat that request lists. A run without e
 ## Oldest-first collection
 
 ```python
-window = tt.HistoryWindow(min_id=cursor, max_messages=70, order=tt.OLDEST_FIRST)
+import json
+import os
+
+summary = await tt.collect(
+    ['some_channel'], output,
+    client_factory=lambda: tt.create_client(session, api_id, api_hash),
+    authorize=authorized,
+    window=tt.HistoryWindow(min_id=cursor, max_messages=70, order=tt.OLDEST_FIRST),
+)
+with open(os.path.join(output, 'collection-status.json'), encoding='utf-8') as fh:
+    entry = json.load(fh)['targets'][0]
+if entry['status'] in ('succeeded', 'partial'):
+    cursor = entry['cursor']    # the next run's min_id; keep this run's file
 ```
 
 With `order=OLDEST_FIRST`, a target's history is collected upward from `min_id` in ID ranges:

@@ -98,7 +98,7 @@ class SweepCase(offline_guard.OfflineAsyncTestCase):
 		self.runs += 1
 		self.out = os.path.join(self.tmp, f'run{self.runs}')
 		self.fake = client or self.client()
-		options = {k: window.pop(k) for k in ('limits', 'enrich') if k in window}
+		options = {k: window.pop(k) for k in ('limits', 'enrich', 'concurrency') if k in window}
 		window.setdefault('order', OLDEST_FIRST)
 		with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
 			call = library.collect(
@@ -386,6 +386,25 @@ class PartialTests(SweepCase):
 		self.assertFalse(os.path.exists(os.path.join(self.out, 'alpha_fx')))
 		self.assertEqual(summary.partial, [])
 		self.assertNotIn('partial', self.status()['summary'])
+
+	async def test_a_sweep_cancelled_by_another_workers_stop_is_saved_too(self):
+		# two channels with the same 260 ids, collected at once, one second
+		# per request: the ninth attempt is the last; the worker refused the
+		# tenth stops the run, and the other one, still waiting for its
+		# request, is cancelled. Both keep what their sweeps covered.
+		raw = raw_world()
+		raw['histories']['102'] = copy.deepcopy(raw['histories'][str(CHANNEL)])
+		summary, _ = await self.collect(
+			self.client(raw, latency=1), targets=('alpha_fx', 'beta_fx'), concurrency=2,
+			limits=CollectionLimits(max_requests=9), enrich=False
+		)
+		self.assertEqual(sorted(summary.partial), ['alpha_fx', 'beta_fx'])
+		for target in ('alpha_fx', 'beta_fx'):
+			entry = self.entry(target)
+			self.assertEqual((entry['status'], entry['reason_code']), ('partial', 'request_limit'))
+			self.assertLessEqual(entry['cursor'], entry['top_id'])
+			self.assertEqual(sorted(self.ids(target)), present(0, entry['cursor']))
+		self.assertEqual(self.status()['summary']['partial'], 2)
 
 	async def test_the_next_target_after_a_partial_one_is_cancelled(self):
 		summary, _ = await self.collect(
