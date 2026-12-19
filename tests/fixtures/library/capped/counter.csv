@@ -1,0 +1,3 @@
+id,username,counter,from_messages,channel_request,channel_req_targeted_by,source
+101,alpha_fx,3,2,1,{'channels': ['self']},['alpha_fx']
+106,alpha_chat_fx,2,0,2,{'channels': ['alpha_fx']},['alpha_fx']

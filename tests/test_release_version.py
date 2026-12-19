@@ -89,6 +89,10 @@ class VersionTests(unittest.TestCase):
 	def test_the_sdist_includes_the_changelog(self):
 		self.assertRegex(read_text('MANIFEST.in'), r'(?m)^include CHANGELOG\.md$')
 
+	def test_the_sdist_includes_the_docs(self):
+		# docs/library.md is the interface's reference
+		self.assertRegex(read_text('MANIFEST.in'), r'(?m)^graft docs$')
+
 	def test_the_recorded_version_is_the_installed_metadata(self):
 		with mock.patch.object(connection.metadata, 'version', lambda name: f'{name}-v'):
 			self.assertEqual(connection.app_version(), 'telegram-tracker-v')

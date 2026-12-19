@@ -1,0 +1,89 @@
+{
+ "format": 1,
+ "state": "interrupted",
+ "started_at": "<run time>",
+ "finished_at": "<run time>",
+ "profile_name": null,
+ "profile_id": null,
+ "account_checks": {
+  "get_me": 0
+ },
+ "parameters": {
+  "mode": "window",
+  "metadata_only": false,
+  "window": {
+   "min_id": 0,
+   "max_id": 0,
+   "since": null,
+   "until": null,
+   "max_messages": 25,
+   "order": "oldest_first"
+  },
+  "window_description": "oldest 25 messages",
+  "targets_given": 1,
+  "concurrency": {
+   "requested": 1,
+   "effective": 1
+  },
+  "request_interval": 0,
+  "max_flood_wait": 60,
+  "max_retries": 3,
+  "enrichment": false
+ },
+ "summary": {
+  "given": 1,
+  "requested": 1,
+  "succeeded": 0,
+  "failed": 0,
+  "duplicates": 0,
+  "cancelled": 0,
+  "partial": 1
+ },
+ "stop_reason": "limit reached: the deadline of 4.5 s was reached",
+ "stop_code": "deadline",
+ "targets": [
+  {
+   "input": "alpha_fx",
+   "status": "partial",
+   "channel_id": 101,
+   "history": "replaced",
+   "messages": 22,
+   "cursor": 25,
+   "top_id": 30,
+   "capped": false,
+   "pages": 1,
+   "reason_code": "deadline"
+  }
+ ],
+ "requests": {
+  "resolve": {
+   "requests": 1,
+   "retries": 0,
+   "flood_waits": 0,
+   "flood_wait_seconds": 0
+  },
+  "channel": {
+   "requests": 1,
+   "retries": 0,
+   "flood_waits": 0,
+   "flood_wait_seconds": 0
+  },
+  "history": {
+   "requests": 3,
+   "retries": 0,
+   "flood_waits": 0,
+   "flood_wait_seconds": 0
+  }
+ },
+ "limits": {
+  "max_requests": null,
+  "requests_used": 5,
+  "deadline_seconds": 4.5,
+  "elapsed_seconds": 4.5
+ },
+ "stop": {
+  "code": "deadline"
+ },
+ "flood_events": [],
+ "flood_events_dropped": 0
+}

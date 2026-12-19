@@ -43,6 +43,12 @@ WARN_LIST_LIMIT = 10
 # Default channel workers for --batch-file; a single channel runs at 1
 BATCH_CONCURRENCY = 3
 
+# how an oldest-first channel is collected further (each run replaces its file)
+RESUME_HINT = (
+	'continue with --oldest-first --min-id CURSOR, the cursor in collection-status.json, '
+	'and a new --output'
+)
+
 
 def window_bounds(args, parser):
 	'''
@@ -67,6 +73,39 @@ def window_bounds(args, parser):
 		parser.error('--since must be earlier than --until')
 
 	return bounds
+
+
+BOUNDED_OPTIONS = (
+	('max_requests', '--max-requests'),
+	('deadline', '--deadline'),
+	('oldest_first', '--oldest-first'),
+	('no_enrichment', '--no-enrichment')
+)
+
+
+def bounded_options(args, parser, *, update, metadata_only, include_media):
+	'''
+	The bounded-collection options given ({dest: value}; empty when none,
+	so such a run is unchanged), checked against --update, metadata only
+	and media; the storage check follows once the folder's mode is known.
+	'''
+	given = {dest: args[dest] for dest, _ in BOUNDED_OPTIONS if args.get(dest)}
+	flags = {dest: flag for dest, flag in BOUNDED_OPTIONS}
+	limits = [flags[d] for d in ('max_requests', 'deadline') if d in given]
+	if update and (limits or 'oldest_first' in given):
+		parser.error(
+			f'--update cannot be combined with {" or ".join(limits + (["--oldest-first"] if "oldest_first" in given else []))}: '
+			'it collects from each saved history instead of a bounded window'
+		)
+	if metadata_only and 'oldest_first' in given:
+		parser.error('--oldest-first needs message collection; remove --limit-download-to-channel-metadata')
+	if include_media and limits:
+		parser.error(f'{" and ".join(limits)} cannot be combined with --include-media')
+	return given
+
+
+def bounded_flags(given):
+	return ', '.join(flag for dest, flag in BOUNDED_OPTIONS if dest in given)
 
 
 def confirm_replaced_histories(existing, output_folder, *, legacy, assume_yes):
@@ -128,6 +167,7 @@ def run_collect(args, parser, *, legacy, client_factory=None, authorize=None):
 			'--limit-download-to-channel-metadata'
 		)
 	include_media = media_options(args, parser, metadata_only)
+	bounded = bounded_options(args, parser, update=update, metadata_only=metadata_only, include_media=include_media)
 
 	targets, given = read_targets(args, parser)
 	output_folder = data_folder_from(args['output'], DEFAULT_OUTPUT)
@@ -146,6 +186,8 @@ def run_collect(args, parser, *, legacy, client_factory=None, authorize=None):
 	try:
 		from telegram_tracker.api.auth import AuthenticationError, ensure_authorized
 		from telegram_tracker.collector import HistoryWindow, run_collection
+		from telegram_tracker.collector.history import OLDEST_FIRST
+		from telegram_tracker.request_policy import CollectionLimits
 		from telegram_tracker.storage import OutputLocked, StorageError
 		from telegram_tracker.storage.destination import StorageChoiceRefused, select_destination
 		from telegram_tracker.storage.provenance import RunProfile
@@ -171,8 +213,18 @@ def run_collect(args, parser, *, legacy, client_factory=None, authorize=None):
 	except StorageError as exc:
 		print(f'> {exc}', file=sys.stderr)
 		return 1
+	if bounded and destination.uses_database:
+		parser.error(
+			f'the bounded-collection options ({bounded_flags(bounded)}) work with the files '
+			'storage only; this run would use '
+			f'--storage {destination.storage}. Choose a fresh --output (files)'
+		)
 
-	window = HistoryWindow(**bounds)
+	window = HistoryWindow(**bounds, **({'order': OLDEST_FIRST} if 'oldest_first' in bounded else {}))
+	if 'max_requests' in bounded or 'deadline' in bounded:
+		controls['limits'] = CollectionLimits(bounded.get('max_requests'), bounded.get('deadline'))
+	if 'no_enrichment' in bounded:
+		controls['enrich'] = False
 
 	try:
 		home, profile, session = select_run_session(args, parser, output_folder)
@@ -184,7 +236,9 @@ def run_collect(args, parser, *, legacy, client_factory=None, authorize=None):
 			if note is not None:
 				print(f'> Note: {note}', file=sys.stderr)
 		confirmed = None
-		if bounds and not metadata_only:
+		# an oldest-first run can save a subset (a planned stop keeps what it covered),
+		# so it asks before replacing like any window run
+		if (bounds or 'oldest_first' in bounded) and not metadata_only:
 			assume_yes = args.get('yes', False)
 			existing = destination.saved_histories(targets)
 			stop = confirm_replaced_histories(existing, output_folder, legacy=legacy, assume_yes=assume_yes)
@@ -295,10 +349,23 @@ def run_collect(args, parser, *, legacy, client_factory=None, authorize=None):
 			+ ', '.join(summary.stale_histories) + '\n'
 		)
 	print_messages(summary.saved_messages)
+	if summary.capped:
+		# only oldest-first runs record capped targets
+		print(
+			f'> {len(summary.capped)} target(s) reached --max-messages before their newest message '
+			f'({RESUME_HINT}): ' + list_names(summary.capped) + '\n'
+		)
 	media_problems = print_media(summary.media, summary.stop_reason)
 
 	if summary.stop_reason:
 		print(f'> Stopped: {summary.stop_reason}', file=sys.stderr)
+	if summary.partial:
+		# only oldest-first runs have partial targets
+		print(
+			f'> {len(summary.partial)} target(s) saved up to their cursor (partial; {RESUME_HINT}): '
+			+ list_names(summary.partial),
+			file=sys.stderr
+		)
 	if summary.cancelled:
 		print(
 			f'> {len(summary.cancelled)} target(s) not collected: '

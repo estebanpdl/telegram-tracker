@@ -29,7 +29,7 @@ def qualified(*names):
 	return [f'{PACKAGE}.{name}' for name in names]
 
 
-COLLECTION_MODULES = qualified('utils', 'api', 'api.auth', 'collector', 'cli') + ['main']
+COLLECTION_MODULES = qualified('utils', 'api', 'api.auth', 'collector', 'targets', 'library', 'cli') + ['main']
 BUILDER_MODULES = qualified('utils', 'cli', 'datasets', 'network')
 STORAGE_MODULES = qualified(
 	'storage', 'storage.records', 'storage.files', 'storage.aggregates',

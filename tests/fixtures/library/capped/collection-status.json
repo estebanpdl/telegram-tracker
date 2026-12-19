@@ -1,0 +1,81 @@
+{
+ "format": 1,
+ "state": "complete",
+ "started_at": "<run time>",
+ "finished_at": "<run time>",
+ "profile_name": null,
+ "profile_id": null,
+ "account_checks": {
+  "get_me": 0
+ },
+ "parameters": {
+  "mode": "window",
+  "metadata_only": false,
+  "window": {
+   "min_id": 0,
+   "max_id": 0,
+   "since": null,
+   "until": null,
+   "max_messages": 10,
+   "order": "oldest_first"
+  },
+  "window_description": "oldest 10 messages",
+  "targets_given": 1,
+  "concurrency": {
+   "requested": 1,
+   "effective": 1
+  },
+  "request_interval": 0,
+  "max_flood_wait": 60,
+  "max_retries": 3
+ },
+ "summary": {
+  "given": 1,
+  "requested": 1,
+  "succeeded": 1,
+  "failed": 0,
+  "duplicates": 0,
+  "cancelled": 0
+ },
+ "stop_reason": null,
+ "stop_code": null,
+ "targets": [
+  {
+   "input": "alpha_fx",
+   "status": "succeeded",
+   "channel_id": 101,
+   "history": "replaced",
+   "messages": 10,
+   "cursor": 12,
+   "top_id": 30,
+   "capped": true,
+   "pages": 2
+  }
+ ],
+ "requests": {
+  "resolve": {
+   "requests": 1,
+   "retries": 0,
+   "flood_waits": 0,
+   "flood_wait_seconds": 0
+  },
+  "channel": {
+   "requests": 1,
+   "retries": 0,
+   "flood_waits": 0,
+   "flood_wait_seconds": 0
+  },
+  "enrichment": {
+   "requests": 1,
+   "retries": 0,
+   "flood_waits": 0,
+   "flood_wait_seconds": 0
+  },
+  "history": {
+   "requests": 3,
+   "retries": 0,
+   "flood_waits": 0,
+   "flood_wait_seconds": 0
+  }
+ }
+}

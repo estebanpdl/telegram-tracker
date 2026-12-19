@@ -7,12 +7,13 @@ posts into the saved history with --update). The result is a
 '''
 
 # import modules
+import asyncio
 import json
 
 # import local submodules
 from telegram_tracker.api import CHANNEL_ACCESS_ERRORS
-from telegram_tracker.collector.history import HistoryWindow, fetch_history
-from telegram_tracker.collector.outcomes import TargetUnavailable
+from telegram_tracker.collector.history import HistoryWindow, Sweep, fetch_history
+from telegram_tracker.collector.outcomes import PLANNED_STOPS, SESSION_ERRORS, TargetUnavailable
 from telegram_tracker.collector.rpc import CHANNEL
 from telegram_tracker.media.collect import ChannelMedia, covered_messages, input_channel
 from telegram_tracker.storage.histories import FileHistories, ReplaceNotConfirmed
@@ -25,6 +26,29 @@ def to_json_safe(data):
 	Round-trip through JSONEncoder: datetimes and bytes become str.
 	'''
 	return json.loads(JSONEncoder().encode(data))
+
+
+def keeps_partial(exc, policy):
+	'''
+	Whether a stop that interrupts an oldest-first sweep keeps what it
+	covered: a planned stop (account stop, limit, rejected session), or
+	this worker's cancellation while such a stop ends the run. A
+	cancellation of the run itself, or any other error, keeps nothing.
+	'''
+	if isinstance(exc, PLANNED_STOPS + SESSION_ERRORS):
+		return True
+	return isinstance(exc, asyncio.CancelledError) and isinstance(policy.stopped, PLANNED_STOPS)
+
+
+def partial_result(result, sweep):
+	'''
+	`result` carrying what the interrupted sweep covered, for commit.
+	'''
+	result.history = to_json_safe(sweep.history())
+	result.history_mode = 'replaced'
+	result.messages = len(result.history['messages'])
+	result.cursor = sweep.record()
+	return result
 
 
 def public_chats(chats):
@@ -52,7 +76,8 @@ async def collect_channel(
 		profile=None,
 		histories=None,
 		confirmed=None,
-		media=None
+		media=None,
+		on_partial=None
 	):
 	'''
 	Collect one target and return its ChannelResult; nothing is written.
@@ -80,6 +105,12 @@ async def collect_channel(
 	Raises TargetUnavailable, PaginationStalled,
 	HistoryUnreadable, HistoryRefused, or RequestFailed for a target that
 	fails on its own.
+
+	An OLDEST_FIRST window is swept up from min_id (collector.history),
+	and the result's `cursor` holds the sweep record. When a stop that
+	keeps_partial interrupts it after the channel response,
+	`on_partial(result)` is called with what the sweep covered (see
+	partial_result) before the stop is raised again.
 	'''
 	window = window or HistoryWindow()
 	result = ChannelResult(index=index, target=target)
@@ -126,16 +157,15 @@ async def collect_channel(
 
 	async def observe(req_type, chats):
 		found = public_chats(chats)
-		result.observations.append((req_type, found))
 		for chat_id, _ in found:
 			if chat_id not in enriched:
 				enriched.add(chat_id)
 				await cache.enrich(chat_id)
+		# recorded once each chat in it has its outcome: a result committed
+		# after a stop (partial) never carries an observation without one
+		result.observations.append((req_type, found))
 
-	await observe('channel_request', result.channel_data['chats'])
-	if metadata_only:
-		return result
-
+	sweep = Sweep(cursor=window.min_id) if window.oldest_first and not metadata_only else None
 	captured = ChannelMedia(media) if media is not None else None
 
 	async def get_page(**arguments):
@@ -147,9 +177,19 @@ async def collect_channel(
 	async def on_page(chats):
 		await observe('from_messages', chats)
 
-	data = to_json_safe(
-		await fetch_history(get_page, window=window, on_page=on_page)
-	)
+	try:
+		await observe('channel_request', result.channel_data['chats'])
+		if metadata_only:
+			return result
+		data = to_json_safe(
+			await fetch_history(get_page, window=window, on_page=on_page, sweep=sweep)
+		)
+	except BaseException as exc:
+		if sweep is not None and on_partial is not None and keeps_partial(exc, requests.policy):
+			on_partial(partial_result(result, sweep))
+		raise
+	if sweep is not None:
+		result.cursor = sweep.record()
 
 	if not update:
 		result.history, result.history_mode = data, 'replaced'

@@ -258,6 +258,54 @@ def add_collect_arguments(parser, prog=SCRIPT_PROG):
 			'error, 0-10 (default: 3).'
 	)
 
+	bounded = parser.add_argument_group(
+		'bounded collection',
+		'Optional bounds for unattended runs, all off by default. They need the '
+		'files storage; --max-requests, --deadline and --oldest-first are not '
+		'allowed with --update. A run that reaches '
+		'--max-requests or --deadline stops like a flood-wait stop: completed '
+		'channels are kept, collection-status.json says interrupted with its '
+		'stop_code (request_limit or deadline), and the exit code is 1.'
+	)
+	bounded.add_argument(
+		'--max-requests',
+		type=bounded_int(1, 100000),
+		metavar='N',
+		help='At most N policy attempts in the run, 1-100000: resolving, channel, '
+			'history and metadata requests and their retries (not login or the '
+			'account check). Not allowed with --include-media.'
+	)
+	bounded.add_argument(
+		'--deadline',
+		type=bounded_float(1, 86400),
+		metavar='SECONDS',
+		help='Send no collector request once SECONDS have passed since the run '
+			'started, 1-86400; a wait or retry that would end later stops the run at '
+			'once. Connecting, login, the account check and disconnecting are not cut '
+			'short, so the command can end later. Not allowed with --include-media.'
+	)
+	bounded.add_argument(
+		'--oldest-first',
+		action='store_true',
+		help='Collect each history upward from --min-id (or --since) in id ranges, '
+			'so --max-messages keeps the oldest messages, and record a cursor for each '
+			'collected or partial channel in collection-status.json: the next run '
+			'continues with --oldest-first --min-id CURSOR. When a planned stop (a '
+			'request limit, deadline, flood wait or rejected session) ends the run, '
+			'each unfinished channel that had its channel response is saved up to its '
+			'cursor (status partial); a stop before its channel response, Ctrl+C or '
+			'an unexpected error leaves it cancelled, with no cursor. Each run replaces '
+			'<channel>_messages.json: use a new --output for each resumed run, or '
+			'keep each file. Like a window run, it asks before replacing a saved '
+			'history (--yes for scripts).'
+	)
+	bounded.add_argument(
+		'--no-enrichment',
+		action='store_true',
+		help='Do not request the metadata of chats found in the collected '
+			'messages; collected_chats.csv gets no rows for them.'
+	)
+
 	login = parser.add_argument_group(
 		'session and credentials',
 		f'Which Telegram session and app credentials to use; '

@@ -68,6 +68,10 @@ class StatusFile:
 	failed), interrupted (stopped before every target was attempted:
 	cancellation, account stop, or a storage error).
 
+	`stop_code` (null until a run stops early) and each failed or cancelled
+	target's `reason_code` are the stable codes of collector.outcomes,
+	beside the `stop_reason` and `reason` texts.
+
 	`profile` (a RunProfile) gives profile_name and profile_id, null when
 	unknown; `account_checks` counts the requests made to identify the
 	account before collecting, which are not part of `requests`. Sidecars
@@ -86,6 +90,7 @@ class StatusFile:
 			'parameters': parameters,
 			'summary': None,
 			'stop_reason': None,
+			'stop_code': None,
 			'targets': [
 				{'input': t, 'status': 'pending'} for t in targets
 			],
@@ -98,12 +103,13 @@ class StatusFile:
 	def write(self):
 		write_json_pretty(self.path, self.data)
 
-	def finish(self, state, *, summary, stop_reason=None, requests=None):
+	def finish(self, state, *, summary, stop_reason=None, stop_code=None, requests=None):
 		self.data.update(
 			state=state,
 			finished_at=utc_now(),
 			summary=summary,
 			stop_reason=stop_reason,
+			stop_code=stop_code,
 			requests=requests or {}
 		)
 		self.write()

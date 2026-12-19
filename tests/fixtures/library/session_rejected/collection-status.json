@@ -1,0 +1,58 @@
+{
+ "format": 1,
+ "state": "interrupted",
+ "started_at": "<run time>",
+ "finished_at": "<run time>",
+ "profile_name": null,
+ "profile_id": null,
+ "account_checks": {
+  "get_me": 0
+ },
+ "parameters": {
+  "mode": "window",
+  "metadata_only": false,
+  "window": {
+   "min_id": 0,
+   "max_id": 0,
+   "since": null,
+   "until": null,
+   "max_messages": 25,
+   "order": "oldest_first"
+  },
+  "window_description": "oldest 25 messages",
+  "targets_given": 1,
+  "concurrency": {
+   "requested": 1,
+   "effective": 1
+  },
+  "request_interval": 0,
+  "max_flood_wait": 60,
+  "max_retries": 3,
+  "enrichment": false
+ },
+ "summary": {
+  "given": 1,
+  "requested": 1,
+  "succeeded": 0,
+  "failed": 0,
+  "duplicates": 0,
+  "cancelled": 1
+ },
+ "stop_reason": "session rejected: Telegram rejected the session (AuthKeyUnregisteredError); log in again",
+ "stop_code": "session_rejected",
+ "targets": [
+  {
+   "input": "alpha_fx",
+   "status": "cancelled",
+   "reason_code": "session_rejected"
+  }
+ ],
+ "requests": {
+  "resolve": {
+   "requests": 1,
+   "retries": 0,
+   "flood_waits": 0,
+   "flood_wait_seconds": 0
+  }
+ }
+}

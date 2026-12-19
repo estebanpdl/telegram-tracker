@@ -22,6 +22,9 @@ CHANNEL = 'channel'
 HISTORY = 'history'
 ENRICHMENT = 'enrichment'
 
+# the EnrichOutcome error of a chat a run without enrichment did not request
+NOT_ENRICHED = 'not_enriched'
+
 
 class Requests:
 	'''
@@ -59,9 +62,13 @@ class MetadataCache:
 	Successful responses and permanent access errors are kept for the run;
 	any other failure is raised to the callers waiting for it and not
 	kept, so the next caller asks again.
+
+	With `enrich` False, enrichment makes no request: every chat gets the
+	outcome NOT_ENRICHED, which the aggregates report as skipped metadata.
 	'''
-	def __init__(self, requests):
+	def __init__(self, requests, *, enrich=True):
 		self.requests = requests
+		self.enrich_chats = enrich
 		self.outcomes = {}
 		self._full = {}
 		self._full_tasks = {}
@@ -114,6 +121,9 @@ class MetadataCache:
 		Make sure `outcomes[chat_id]` holds the chat's EnrichOutcome.
 		'''
 		if chat_id in self.outcomes:
+			return
+		if not self.enrich_chats:
+			self.outcomes[chat_id] = EnrichOutcome(error=NOT_ENRICHED)
 			return
 
 		task = self._enrich_tasks.get(chat_id)

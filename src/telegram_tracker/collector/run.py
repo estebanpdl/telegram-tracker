@@ -17,12 +17,13 @@ import sys
 # import local submodules
 from telegram_tracker.collector.channel import collect_channel
 from telegram_tracker.collector.history import HistoryWindow
-from telegram_tracker.collector.outcomes import SESSION_ERRORS, CollectionSummary, \
-	DuplicateTarget, PaginationStalled, SessionRejected, TargetUnavailable, \
-	_status_fields, run_parameters, session_rejected, stop_reason_for
+from telegram_tracker.collector.outcomes import FLOOD_WAIT, NOT_FOUND, PLANNED_STOPS, SESSION_ERRORS, \
+	CollectionSummary, DuplicateTarget, PaginationStalled, TargetUnavailable, \
+	_status_fields, reason_code_for, run_parameters, run_stop, session_rejected, stop_reason_for
 from telegram_tracker.collector.rpc import MetadataCache, Requests
 from telegram_tracker.media.collect import METHOD_CLASSES as MEDIA_METHOD_CLASSES, MediaRun
 from telegram_tracker.request_policy import AccountStopped, RequestFailed, RequestPolicy
+from telegram_tracker.storage.destination import Destination
 from telegram_tracker.storage.histories import ReplaceNotConfirmed
 from telegram_tracker.storage.provenance import HistoryRefused
 from telegram_tracker.storage.records import COMPLETE, INTERRUPTED, PARTIAL, \
@@ -33,6 +34,41 @@ from telegram_tracker.utils import create_dirs
 
 
 NOT_FOUND_REASON = 'not found or not accessible'
+
+
+def writes_files_only(writer_factory):
+	'''
+	Whether a writer factory stores the file outputs alone: the default
+	one, or a Destination's open_writer for files storage. Any other
+	factory may write the database, whose schema cannot record the
+	bounded options' outcomes.
+	'''
+	if writer_factory is None or writer_factory is open_file_writer:
+		return True
+	destination = getattr(writer_factory, '__self__', None)
+	return (
+		isinstance(destination, Destination)
+		and getattr(writer_factory, '__func__', None) is Destination.open_writer
+		and not destination.uses_database
+	)
+
+
+def check_bounded_options(limits, enrich, *, window, update, media, writer_factory):
+	'''
+	Raise ValueError for a bounded option the run cannot combine.
+	'''
+	if (limits is not None or not enrich or window.oldest_first) and not writes_files_only(writer_factory):
+		raise ValueError(
+			'request limits, a deadline, skipping enrichment and oldest-first collection work with '
+			'the files storage only'
+		)
+	if limits is not None and media is not None:
+		raise ValueError('request limits and a deadline cannot be combined with media downloads')
+	if update and (limits is not None or window.oldest_first):
+		raise ValueError(
+			'request limits, a deadline and oldest-first collection cannot be combined with --update, '
+			'which collects from the saved history instead of the window'
+		)
 
 
 async def run_collection(
@@ -57,7 +93,9 @@ async def run_collection(
 		writer_factory=None,
 		preflight=None,
 		confirmed=None,
-		media=None
+		media=None,
+		limits=None,
+		enrich=True
 	):
 	'''
 	Collect `targets` (normalized, without duplicates) with one client.
@@ -104,6 +142,18 @@ async def run_collection(
 		stop (full disk, ledger failure) ends the downloads only; an
 		account stop during them ends the run. None (the default)
 		downloads nothing.
+	limits -> request_policy.CollectionLimits: at most `max_requests`
+		policy attempts, and none at or after `deadline` seconds from this
+		call (connect and `authorize` count toward the time but are not
+		cut short). Reaching either stops the run like an account stop
+		(LimitReached). With a given `policy`, its own limits apply and
+		`limits` must be None.
+	enrich -> False: no enrichment request; each discovered chat is
+		reported as skipped metadata.
+	The bounded options (limits, enrich=False) need the files storage, and
+	limits cannot be combined with `media` or `update`; ValueError before
+	the client is created. When limits are set, collection-status.json
+	also records `limits`, `stop` and `flood_events`.
 
 	Missing/inaccessible targets, stalled pagination, unreadable saved
 	histories (--update), --update into another profile's history, and
@@ -118,6 +168,13 @@ async def run_collection(
 	window = window or HistoryWindow(min_id=min_id)
 	if media is not None and metadata_only:
 		raise ValueError('media downloads need message collection, not metadata only')
+	if policy is not None:
+		if limits is not None:
+			raise ValueError('a given policy carries its own limits')
+		limits = policy.limits
+	check_bounded_options(limits, enrich, window=window, update=update, media=media, writer_factory=writer_factory)
+	# the deadline counts from here (a given policy keeps its own start)
+	started = asyncio.get_running_loop().time()
 	summary = CollectionSummary(requested=list(targets), output_folder=output_folder)
 	summary.concurrency = max(1, min(concurrency, len(summary.requested)))
 
@@ -143,9 +200,11 @@ async def run_collection(
 				concurrency=summary.concurrency,
 				interval=request_interval,
 				max_flood_wait=max_flood_wait,
-				max_retries=max_retries
+				max_retries=max_retries,
+				limits=limits,
+				started=started
 			)
-			parameters = run_parameters(metadata_only, window, update, {
+			controls = {
 				'targets_given': len(summary.requested) if targets_given is None else targets_given,
 				'concurrency': {
 					'requested': requested_concurrency or concurrency,
@@ -154,7 +213,11 @@ async def run_collection(
 				'request_interval': policy.interval,
 				'max_flood_wait': policy.max_flood_wait,
 				'max_retries': policy.max_retries
-			})
+			}
+			if not enrich:
+				# only when skipped, so the parameters of other runs keep their shape
+				controls['enrichment'] = False
+			parameters = run_parameters(metadata_only, window, update, controls)
 			with OutputLock(output_folder):
 				await _collect_locked(
 					client,
@@ -167,7 +230,8 @@ async def run_collection(
 					account_checks=0 if identify is None else 1,
 					writer_factory=writer_factory or open_file_writer,
 					confirmed=confirmed,
-					media=media
+					media=media,
+					enrich=enrich
 				)
 	finally:
 		await client.disconnect()
@@ -177,7 +241,7 @@ async def run_collection(
 
 async def _collect_locked(
 		client, summary, policy, parameters, *, metadata_only, window, update, account_checks,
-		writer_factory, confirmed, media):
+		writer_factory, confirmed, media, enrich):
 	# a blocking wait (under a second): no worker has started yet
 	wait_for_later_start(summary.output_folder)
 	status = StatusFile(
@@ -195,7 +259,8 @@ async def _collect_locked(
 		status.write()
 		await _collect_targets(
 			client, summary, policy, status, writer,
-			metadata_only=metadata_only, window=window, update=update, confirmed=confirmed, media=media
+			metadata_only=metadata_only, window=window, update=update, confirmed=confirmed, media=media,
+			enrich=enrich
 		)
 	finally:
 		writer.close()
@@ -221,13 +286,15 @@ def _open_media(client, summary, policy, status, writer, media):
 
 
 async def _collect_targets(
-		client, summary, policy, status, writer, *, metadata_only, window, update, confirmed, media):
+		client, summary, policy, status, writer, *, metadata_only, window, update, confirmed, media, enrich):
 	targets = summary.requested
-	cache = MetadataCache(Requests(client, policy))
+	cache = MetadataCache(Requests(client, policy), enrich=enrich)
 	queue = asyncio.Queue(maxsize=summary.concurrency)
 	resolved = {}
 	resolved_events = [asyncio.Event() for _ in targets]
 	media_run = None
+	# oldest-first results a planned stop interrupted, committed by the stop path
+	partials = []
 
 	async def after_resolve(index, entity):
 		'''
@@ -261,19 +328,20 @@ async def _collect_targets(
 				profile=summary.profile,
 				histories=writer.histories,
 				confirmed=confirmed,
-				media=media
+				media=media,
+				on_partial=partials.append
 			)
 			outcome = ('result', result)
 		except TargetUnavailable:
-			outcome = ('not_found', NOT_FOUND_REASON)
+			outcome = ('not_found', NOT_FOUND_REASON, NOT_FOUND)
 		except DuplicateTarget as exc:
 			outcome = ('duplicate', exc.alias_of)
 		except ReplaceNotConfirmed as exc:
 			print(f'> {target}: {exc}.', file=sys.stderr)
-			outcome = ('failed', str(exc), exc.channel_id)
+			outcome = ('failed', str(exc), reason_code_for(exc), exc.channel_id)
 		except (PaginationStalled, HistoryUnreadable, HistoryRefused, RequestFailed) as exc:
 			print(f'> {target}: {exc}; messages not saved.', file=sys.stderr)
-			outcome = ('failed', str(exc))
+			outcome = ('failed', str(exc), reason_code_for(exc))
 		except SESSION_ERRORS as exc:
 			raise session_rejected(exc) from None
 		finally:
@@ -282,26 +350,32 @@ async def _collect_targets(
 		await queue.put((index, outcome))
 		summary.peak_queued_results = max(summary.peak_queued_results, queue.qsize())
 
-	def record(index, kind, payload, channel_id=None):
+	def record(index, kind, payload, code=None, channel_id=None):
 		'''
-		Writer side: commit a result or record a failure. Only this
+		Writer side: commit a result (or the partial result of an
+		interrupted oldest-first target, which carries the run's stop
+		code) or record a failure (with its reason_code). Only this
 		function touches output files and target statuses.
 		'''
 		entry = status.target(index)
 		target = targets[index]
-		if kind == 'result':
+		if kind in ('result', 'partial'):
 			try:
 				takeover = writer.commit(payload)
 			except StorageError as exc:
-				entry.update(status='failed', reason=f'storage error: {exc}')
+				entry.update(status='failed', reason=f'storage error: {exc}', reason_code=reason_code_for(exc))
 				raise
-			print(f'> Saved {target}')
+			print(f'> Saved {target}' + (' (partial)' if kind == 'partial' else ''))
 			entry.update(
-				status='succeeded',
+				status='succeeded' if kind == 'result' else 'partial',
 				channel_id=payload.channel_id,
 				history=payload.history_mode,
 				messages=payload.messages
 			)
+			if payload.cursor is not None:
+				entry.update(payload.cursor)
+			if kind == 'partial':
+				entry['reason_code'] = summary.stop_code
 			if payload.min_id is not None:
 				entry['min_id'] = payload.min_id
 			if payload.new_messages is not None:
@@ -312,7 +386,7 @@ async def _collect_targets(
 			if payload.history_mode == 'not_collected' and writer.has_history(
 					target, payload.channel_id):
 				entry['stale_history'] = True
-			if media_run is not None:
+			if media_run is not None and kind == 'result':
 				# only now that the history is committed
 				media_run.request(payload)
 		elif kind == 'duplicate':
@@ -320,7 +394,7 @@ async def _collect_targets(
 		else:
 			if kind == 'not_found':
 				writer.record_not_found(index, target)
-			entry.update(status='failed', reason=payload)
+			entry.update(status='failed', reason=payload, reason_code=code)
 			if channel_id is not None:
 				entry['channel_id'] = channel_id
 
@@ -350,14 +424,15 @@ async def _collect_targets(
 			# every history is committed: media cannot delay or cost any of them
 			await media_run.download(summary.concurrency)
 	except BaseException as exc:
-		summary.stop_reason = stop_reason_for(exc)
+		summary.stop_reason, summary.stop_code = run_stop(exc)
 		await _cancel_all(tasks)
 		await _close_quietly(cache)
 		if not isinstance(exc, StorageError):
-			# results already collected and waiting for the writer
-			_drain(queue, record)
+			# results already collected and waiting for the writer, then
+			# what the stop interrupted
+			_drain(queue, record, partials)
 		_finish(writer, cache, status, summary, policy, media_run, failing=True)
-		if isinstance(exc, (AccountStopped, SessionRejected)):
+		if isinstance(exc, PLANNED_STOPS):
 			# a planned stop: the summary carries stop_reason
 			return
 		raise
@@ -394,13 +469,16 @@ async def _cancel_all(tasks):
 	await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def _drain(queue, record):
+def _drain(queue, record, partials=()):
+	items = []
 	while not queue.empty():
 		item = queue.get_nowait()
-		if item is None:
-			continue
+		if item is not None:
+			items.append(item)
+	items.extend((result.index, ('partial', result)) for result in partials)
+	for index, outcome in items:
 		try:
-			record(item[0], *item[1])
+			record(index, *outcome)
 		except StorageError:
 			return
 
@@ -412,6 +490,28 @@ async def _close_quietly(cache):
 		pass
 
 
+def bounded_evidence(summary, policy):
+	'''
+	The sidecar keys of a run with limits: the limits and their use, how
+	the run stopped (null when it did not), and its flood waits.
+	'''
+	stop = None
+	if summary.stop_code is not None:
+		stop = {'code': summary.stop_code}
+		if summary.stop_code == FLOOD_WAIT and isinstance(policy.stopped, AccountStopped):
+			stop.update(
+				cause=policy.stopped.cause,
+				method_class=policy.stopped.method_class,
+				seconds=policy.stopped.seconds
+			)
+	return {
+		'limits': policy.limits_record(),
+		'stop': stop,
+		'flood_events': list(policy.flood_events),
+		'flood_events_dropped': policy.flood_events_dropped
+	}
+
+
 def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 	'''
 	End the media run (its downloads are over), finalize aggregates from
@@ -419,10 +519,15 @@ def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 	(input order), and close the sidecar. A storage error while finishing
 	is raised unless the run is already failing with another error.
 	'''
+	def stopped_by(exc):
+		if summary.stop_reason is None:
+			summary.stop_reason, summary.stop_code = run_stop(exc)
+
 	for index, entry in enumerate(status.data['targets']):
 		target = summary.requested[index]
 		if entry['status'] == 'pending':
-			entry['status'] = 'cancelled'
+			# only a run that stopped leaves targets pending
+			entry.update(status='cancelled', reason_code=summary.stop_code)
 			summary.cancelled.append(target)
 		elif entry['status'] == 'succeeded':
 			summary.succeeded.append(target)
@@ -432,8 +537,12 @@ def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 				summary.collected_in_full.append(target)
 			if entry.get('stale_history'):
 				summary.stale_histories.append(target)
+			if entry.get('capped'):
+				summary.capped.append(target)
 		elif entry['status'] == 'duplicate':
 			summary.duplicates.append((target, entry['alias_of']))
+		elif entry['status'] == 'partial':
+			summary.partial.append(target)
 		else:
 			summary.failed.append((target, entry.get('reason')))
 
@@ -452,7 +561,7 @@ def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 		writer.finalize(cache.outcomes)
 	except StorageError as exc:
 		error = exc
-		summary.stop_reason = summary.stop_reason or f'storage error: {exc}'
+		stopped_by(exc)
 
 	if summary.stop_reason is not None:
 		state = INTERRUPTED
@@ -469,6 +578,9 @@ def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 		'duplicates': len(summary.duplicates),
 		'cancelled': len(summary.cancelled)
 	}
+	if summary.partial:
+		# only when there are any, so other runs keep the counts' shape
+		counts['partial'] = len(summary.partial)
 	try:
 		writer.finish(
 			state,
@@ -479,15 +591,19 @@ def _finish(writer, cache, status, summary, policy, media_run=None, *, failing):
 		)
 	except StorageError as exc:
 		error = error or exc
-		summary.stop_reason = summary.stop_reason or f'storage error: {exc}'
+		stopped_by(exc)
 		state = INTERRUPTED
 
+	summary.state = state
+	if policy.limits is not None:
+		status.data.update(bounded_evidence(summary, policy))
 	try:
 		status.data.update(_status_fields(writer))
 		status.finish(
 			state,
 			summary=counts,
 			stop_reason=summary.stop_reason,
+			stop_code=summary.stop_code,
 			requests=summary.requests
 		)
 	except StorageError as exc:

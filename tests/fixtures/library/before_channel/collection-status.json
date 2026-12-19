@@ -1,0 +1,75 @@
+{
+ "format": 1,
+ "state": "interrupted",
+ "started_at": "<run time>",
+ "finished_at": "<run time>",
+ "profile_name": null,
+ "profile_id": null,
+ "account_checks": {
+  "get_me": 0
+ },
+ "parameters": {
+  "mode": "window",
+  "metadata_only": false,
+  "window": {
+   "min_id": 0,
+   "max_id": 0,
+   "since": null,
+   "until": null,
+   "max_messages": 25,
+   "order": "oldest_first"
+  },
+  "window_description": "oldest 25 messages",
+  "targets_given": 1,
+  "concurrency": {
+   "requested": 1,
+   "effective": 1
+  },
+  "request_interval": 0,
+  "max_flood_wait": 60,
+  "max_retries": 3,
+  "enrichment": false
+ },
+ "summary": {
+  "given": 1,
+  "requested": 1,
+  "succeeded": 0,
+  "failed": 0,
+  "duplicates": 0,
+  "cancelled": 1
+ },
+ "stop_reason": "limit reached: the request limit of 1 attempt(s) was reached",
+ "stop_code": "request_limit",
+ "targets": [
+  {
+   "input": "alpha_fx",
+   "status": "cancelled",
+   "reason_code": "request_limit"
+  }
+ ],
+ "requests": {
+  "resolve": {
+   "requests": 1,
+   "retries": 0,
+   "flood_waits": 0,
+   "flood_wait_seconds": 0
+  },
+  "channel": {
+   "requests": 0,
+   "retries": 0,
+   "flood_waits": 0,
+   "flood_wait_seconds": 0
+  }
+ },
+ "limits": {
+  "max_requests": 1,
+  "requests_used": 1,
+  "deadline_seconds": null,
+  "elapsed_seconds": 0.0
+ },
+ "stop": {
+  "code": "request_limit"
+ },
+ "flood_events": [],
+ "flood_events_dropped": 0
+}
