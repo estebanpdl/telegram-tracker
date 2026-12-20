@@ -232,9 +232,11 @@ class Sweep:
 	The progress of one oldest-first sweep, current after every completed
 	range, so a run that stops can commit exactly what it covered.
 
-	cursor -> every message of the window with an ID up to `cursor` is in
-		`messages`; the next run's safe min_id. Never above top_id.
-	top_id -> the highest ID the sweep scans, read when it started (None
+	cursor -> the end of the ID range covered so far: every message of the
+		window with an ID up to `cursor` is in `messages`; the next run's
+		safe min_id. Never above top_id; a capped or stopped sweep can end
+		below it.
+	top_id -> the sweep's upper bound, read when it started (None
 		until then): the newest message below until / max_id, which need
 		not be kept (with `since`, every message up to it can be older);
 		messages posted later are left for the next run
@@ -286,7 +288,7 @@ class Sweep:
 
 async def top_message(get_page, window, lower):
 	'''
-	The highest ID to sweep: the newest message ID above `lower` below
+	The sweep's upper bound: the newest message ID above `lower` below
 	until / max_id (`lower` when there is none), and the response it came
 	from. It is not trimmed by `since`. Each request sends a single
 	offset, so none depends on how the server combines offset_id with

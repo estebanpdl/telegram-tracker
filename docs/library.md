@@ -131,7 +131,7 @@ With `order=OLDEST_FIRST`, a target's history is collected upward from `min_id` 
 
 1. With `since`, one request looks for the newest message before `since`. When it finds one inside the ID bounds, the sweep
    starts above it (or above `min_id`, whichever is higher); otherwise it starts above `min_id`.
-2. One request reads `top_id`, the highest ID the sweep scans: the newest message below `until` and `max_id`. With both
+2. One request reads `top_id`, the sweep's upper bound: the newest message below `until` and `max_id`. With both
    `until` and `max_id`, a second request is made when the newest message before `until` is not below `max_id`. Messages
    posted after `top_id` are left for the next run.
 3. Each range then asks for at most 100 IDs above the last one, and never more than the messages `max_messages` still allows.
@@ -149,10 +149,12 @@ keys below. A `cancelled` target has none (see [Partial results](#oldest-first-c
 `partial` and when it is `cancelled`). A metadata-only call ignores the window
 (`parameters.window` is `null`) and records no cursor.
 
-- `cursor`: every message of the window with an ID up to `cursor` is in this run's file. The next run's safe `min_id` is
+- `cursor`: the end of the ID range the sweep covered so far; every message of the window with an ID up to `cursor` is in
+  this run's file. A capped or stopped sweep can end below `top_id` (on a channel with IDs 1–20, `max_messages=2` stops at
+  `cursor` 2 with `top_id` 20). The next run's safe `min_id` is
   `cursor`. It is never above `top_id`, so a message posted during the run is not skipped, and never at or above `max_id`, so
   a later run with a wider window loses nothing.
-- `top_id`: the highest ID the sweep scans, read when the sweep started (`null` if the stop came before that). It is the
+- `top_id`: the sweep's upper bound, read when the sweep started (`null` if the stop came before that). It is the
   newest message below `until` and `max_id`, which is not necessarily kept: the file can be empty with `top_id` above the
   start bound, for example when every message up to it is older than `since`. When no message lies above the sweep's start
   bound (`min_id`, or the `since` anchor when one was found), `top_id` is that bound, and so is `cursor`.
