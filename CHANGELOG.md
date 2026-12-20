@@ -2,6 +2,17 @@
 
 All notable changes to Telegram Tracker are listed here.
 
+## [1.1.1] - 2026-12-20
+
+A bug-fix release. Data folders, databases, credentials and sessions from 1.1.0 are used as they are, and the commands and options are unchanged.
+
+Licensed under Apache-2.0 ([LICENSE](LICENSE)).
+
+### Fixed
+
+- Oldest-first collection (`--oldest-first`, `order=OLDEST_FIRST`) kept only the messages of its window that were among the newest 100 or so of the channel. It still reported the channel as complete, with its `cursor` at `top_id`, so a run resumed from that cursor never collected the rest. The server takes a request's messages from its offset and only then applies `min_id` and `max_id`. Each ID range was requested without an offset, so a range below the channel's newest 100 or so messages came back empty. Each range is now read from just above its highest ID. With a `max_id`, the newest message of the window is now also read below it; before, such a window could keep no messages at all. 1.1.0 oldest-first results are affected: collect them again with 1.1.1 from the original `--min-id` (or `--since`).
+- Since 1.0.0, a newest-first `collect --max-id N` (and, in 1.1.0, `HistoryWindow(max_id=N)`) kept no messages, and reported the channel as complete, when the first page held no message below `N`. The first page is 100 messages, or `--max-messages` if smaller, counted from the newest message or from `--until`. The first page now starts below `N`. Runs without `--max-id` were not affected.
+
 ## [1.1.0] - 2026-12-19
 
 A minor release for unattended, bounded collection. Data folders, databases, credentials and sessions from 1.0.x are used as they are. Without the new options, every command behaves as before.
