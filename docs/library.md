@@ -131,12 +131,15 @@ With `order=OLDEST_FIRST`, a target's history is collected upward from `min_id` 
 
 1. With `since`, one request finds the newest message before `since`, and the sweep starts above it (or above `min_id`,
    whichever is higher).
-2. One request reads `top_id`, the newest message in the window (below `until` and `max_id`). Messages posted after it are
-   left for the next run.
+2. One request reads `top_id`, the newest message in the window (below `until` and `max_id`). With both `until` and
+   `max_id`, a second request is made when the newest message before `until` is not below `max_id`. Messages posted after
+   `top_id` are left for the next run.
 3. Each range then asks for at most 100 IDs above the last one, and never more than the messages `max_messages` still allows.
-   The sweep ends at `top_id`, or when `max_messages` messages are kept, with no request after that.
+   It is read from just above its highest ID (`offset_id`), because the server takes a request's messages from its offset
+   and only then applies `min_id` and `max_id`. The sweep ends at `top_id`, or when `max_messages` messages are kept, with
+   no request after that.
 
-So a target's history costs 1 or 2 requests plus one per range (besides resolving it, its channel request and any
+So a target's history costs 1 to 3 requests plus one per range (besides resolving it, its channel request and any
 enrichment), and a capped run keeps the *oldest* messages of its window. For a
 recent sample, start close to the end: a `min_id` or `since` near the newest message. Dates are trimmed as in any window,
 and the `since`/`until` bounds assume that dates follow ID order, as the newest-first `since` does.
@@ -169,9 +172,10 @@ oldest-first target after its channel response, what the sweep covered is saved:
 A stop before the channel response leaves the target `cancelled`, with no files. Cancelling the run, and any other error,
 saves nothing partial, as for every other run.
 
-**Assumptions.** The sweep relies on the server returning every message of a requested range, up to the range's `limit`.
-Messages above a range are dropped on the client side, so a server that ignores the bounds can make the sweep miss messages,
-but never puts a message above `cursor` into the file.
+**Assumptions.** The sweep relies on the server returning up to `limit` messages below a request's `offset_id`, newest
+first. A range holds at most `limit` IDs, so that is every message of the range. Messages above a range are dropped on the
+client side, so a server that ignores the bounds can make the sweep miss messages, but never puts a message above `cursor`
+into the file.
 
 ## Interface
 

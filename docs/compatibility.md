@@ -273,8 +273,10 @@ covered. Profiles were not tested against live Telegram accounts.
 
 `collect` supports exclusive ID bounds, inclusive `--since`, exclusive `--until`,
 and `--max-messages` (newest first). Dates without offsets are UTC. Bounds combine
-as AND. The server receives ID bounds on every page and `--until` on the first;
-returned messages are also filtered locally. Paging stops at the cap or below
+as AND. The server takes each page from an offset and only then applies the ID
+bounds, so the first page starts below `--max-id` (without it, at `--until`) and
+each next page below the oldest message received; returned messages are also
+filtered locally. Paging stops at the cap or below
 `--since`/`--min-id`. The date stop assumes dates follow ID order. Boundary-page
 chats/users may refer to excluded messages. A filtered run replaces saved history.
 Before credentials, `collect` finds the targets with one (files: the messages JSON;

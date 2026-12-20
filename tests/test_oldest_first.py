@@ -6,8 +6,9 @@ and service messages; the cursor and its contract (nothing up to it is
 left for the window, never above top_id); resuming from it; partial
 results for each planned stop; and what keeps 1.0.1's behaviour.
 Expected request sequences are traced by hand from the sweep's rules.
-The fake serves up to 100 messages a page, as the server does; the sweep
-relies on a range returning all its messages.
+The fake answers as the server does: up to 100 messages a page, taken
+from the offset before min_id/max_id apply; the sweep relies on a range
+read from its own offset returning all its messages.
 '''
 
 # import modules
@@ -137,6 +138,9 @@ class SweepCase(offline_guard.OfflineAsyncTestCase):
 			for name, d in self.fake.calls if name == 'GetHistoryRequest'
 		]
 
+	def offset_ids(self):
+		return [d['offset_id'] for name, d in self.fake.calls if name == 'GetHistoryRequest']
+
 
 async def authorized(client):
 	if not await client.is_user_authorized():
@@ -153,6 +157,8 @@ class SweepTests(SweepCase):
 			(100, 201, 100, False),    # (100, 200]
 			(200, 261, 100, False),    # (200, 260], the last range clamped to top_id
 		])
+		# each range is read from offset_id = its top + 1
+		self.assertEqual(self.offset_ids(), [0, 101, 201, 261])
 		self.assertEqual(self.ids(), sorted(present(), reverse=True))
 		self.assertEqual(
 			{k: entry[k] for k in ('status', 'cursor', 'top_id', 'capped', 'pages', 'messages')},
@@ -161,6 +167,41 @@ class SweepTests(SweepCase):
 		)
 		self.assertEqual(self.status()['parameters']['window']['order'], OLDEST_FIRST)
 		self.assertEqual(summary.state, 'complete')
+
+	async def test_a_window_from_the_start_keeps_every_message_of_a_long_channel(self):
+		# the server takes a request's messages from its offset and only
+		# then applies min_id / max_id: a range far below the newest
+		# message comes back with all its messages only when read from
+		# its own offset
+		ids = range(1, 451)
+		_, entry = await self.collect(self.client(raw_world(ids=ids)))
+		self.assertEqual(self.ids(), sorted(ids, reverse=True))
+		self.assertEqual(
+			{k: entry[k] for k in ('status', 'cursor', 'top_id', 'capped', 'pages', 'messages')},
+			{'status': 'succeeded', 'cursor': 450, 'top_id': 450, 'capped': False, 'pages': 5, 'messages': 450}
+		)
+
+	async def test_max_id_alone_reads_the_top_below_it(self):
+		_, entry = await self.collect(max_id=200)
+		self.assertEqual(self.history_requests()[0], (0, 200, 1, False))
+		self.assertEqual(self.offset_ids()[0], 200)
+		self.assertEqual((entry['top_id'], entry['cursor']), (199, 199))
+		self.assertEqual(sorted(self.ids()), present(0, 199))
+
+	async def test_until_and_max_id_read_the_top_with_one_offset_per_request(self):
+		# the newest message before `until` (239) is above max_id: a second
+		# request reads the newest below max_id (150 is deleted)
+		_, entry = await self.collect(until=date_of(240), max_id=151)
+		self.assertEqual(self.history_requests()[:2], [(0, 0, 1, True), (0, 151, 1, False)])
+		self.assertEqual(self.offset_ids()[:2], [0, 151])
+		self.assertEqual((entry['top_id'], entry['cursor']), (149, 149))
+		self.assertEqual(sorted(self.ids()), present(0, 149))
+		# below max_id, the message found before `until` is the top
+		_, entry = await self.collect(until=date_of(120), max_id=200)
+		self.assertEqual(self.history_requests()[0], (0, 0, 1, True))
+		self.assertEqual(self.history_requests()[1][2], 100)
+		self.assertEqual((entry['top_id'], entry['cursor']), (119, 119))
+		self.assertEqual(sorted(self.ids()), present(0, 119))
 
 	async def test_the_kept_count_equals_the_cap_with_no_request_after_it(self):
 		# 1..55 minus the deleted 50..55: 49 kept; then (55, 61] keeps 60, 61;

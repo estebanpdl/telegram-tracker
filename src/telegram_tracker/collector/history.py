@@ -33,8 +33,11 @@ class HistoryWindow:
 	order -> NEWEST_FIRST (paging down from the newest message) or
 		OLDEST_FIRST (an ID-range sweep up from min_id; see sweep_history)
 
-	The server receives min_id, max_id, and (first page only) until as
-	offset_date; every bound is also applied to the returned messages.
+	Every bound is applied to the returned messages. The server takes a
+	page's `limit` messages from its offset (offset_id, which has priority,
+	or offset_date) and only then drops those outside min_id / max_id, so
+	paging moves the offset: a newest-first history starts at max_id (or,
+	without it, at until as offset_date) and pages down by offset_id.
 	'''
 	min_id: int = 0
 	max_id: int = 0
@@ -155,10 +158,16 @@ async def fetch_history(get_page, *, window, on_page, sweep=None):
 		return await sweep_history(
 			get_page, window=window, on_page=on_page, sweep=sweep or Sweep(cursor=window.min_id)
 		)
+	# the first page starts below max_id: the server applies max_id to the
+	# page it took from its offset, so a first page of messages from max_id
+	# up would come back empty and end the history. offset_id has priority
+	# over offset_date, so until is sent only without max_id; with both,
+	# messages dated from until on are trimmed and paged past.
 	posts = await get_page(
 		min_id=window.min_id,
+		offset_id=window.max_id,
 		max_id=window.max_id,
-		offset_date=window.until or 0,
+		offset_date=0 if window.max_id else window.until or 0,
 		limit=window.page_limit(0)
 	)
 	data = posts.to_dict()
@@ -273,25 +282,55 @@ class Sweep:
 		return data
 
 
+async def top_message(get_page, window, lower):
+	'''
+	The newest message ID of the window above `lower` (`lower` when there
+	is none), and the response it came from. Each request sends a single
+	offset, so none depends on how the server combines offset_id with
+	offset_date:
+
+	- with `until`, one request (offset_date = until, limit 1) finds the
+	  newest message before it; with no max_id, or below it, that is the
+	  top;
+	- otherwise one request (offset_id = max_id, limit 1) finds the newest
+	  message below max_id. With `until` too, the message found before it
+	  was at or above max_id, so when dates follow ID order this one is
+	  older than `until`; when they do not, it is still no lower than any
+	  message of the window, and window.keeps trims the rest.
+	'''
+	if window.until is not None:
+		page = (await get_page(min_id=lower, offset_date=window.until, limit=1)).to_dict()
+		ids = [m['id'] for m in page['messages'] if m['id'] > lower and message_date(m) < window.until]
+		if not ids or not window.max_id or max(ids) < window.max_id:
+			return (max(ids) if ids else lower), page
+	page = (await get_page(min_id=lower, offset_id=window.max_id, max_id=window.max_id, limit=1)).to_dict()
+	ids = [m['id'] for m in page['messages'] if m['id'] > lower and (not window.max_id or m['id'] < window.max_id)]
+	return (max(ids) if ids else lower), page
+
+
 async def sweep_history(get_page, *, window, on_page, sweep):
 	'''
-	Collect an OLDEST_FIRST window as an ID-range sweep, with only the
-	min_id, max_id, offset_date and limit parameters:
+	Collect an OLDEST_FIRST window as an ID-range sweep. The server takes
+	a request's `limit` messages below its offset, newest first, and only
+	then drops those outside min_id / max_id, so every request moves the
+	offset to where its messages are:
 
 	1. Lower bound: window.min_id; with `since`, one request (offset_date
 	   = since, limit 1) finds the newest message before `since`, and the
 	   lower bound becomes the larger of the two IDs.
-	2. Top: one request (limit 1, with `until` as offset_date and max_id)
-	   gives top_id; none means top_id = lower bound.
+	2. Top: one or two requests (top_message) give top_id; none means
+	   top_id = lower bound.
 	3. Ranges, up from the lower bound while it is below top_id and the
 	   cap allows: width w = min(100, cap left), hi = min(lower + w,
-	   top_id), one request for min_id = lower, max_id = hi + 1, limit w.
-	   The range's kept messages are added, and cursor = lower = hi.
+	   top_id), one request for offset_id = hi + 1 (the messages below
+	   it), min_id = lower, max_id = hi + 1, limit w. The range's kept
+	   messages are added, and cursor = lower = hi.
 
 	A range holds at most w IDs, so it never keeps more than the cap
 	allows, and no request is made once the cap is reached. The lower
 	bound grows with every range, so the sweep cannot stall. This relies
-	on the server returning every message of a range (up to `limit`).
+	on the server returning up to `limit` messages below offset_id: as a
+	range holds at most `limit` IDs, they are all of the range's messages.
 	`on_page(chats)` is awaited for every range that returned messages,
 	before they are added. Returns sweep.history().
 	'''
@@ -308,16 +347,8 @@ async def sweep_history(get_page, *, window, on_page, sweep):
 		if before:
 			lower = sweep.cursor = max(before)
 
-	top = (await get_page(
-		min_id=lower, max_id=window.max_id, offset_date=window.until or 0, limit=1
-	)).to_dict()
+	sweep.top_id, top = await top_message(get_page, window, lower)
 	sweep.payload = {k: v for k, v in top.items() if k not in ('messages', 'chats', 'users')}
-	ids = [
-		m['id'] for m in top['messages']
-		if m['id'] > lower and (not window.max_id or m['id'] < window.max_id)
-		and (window.until is None or message_date(m) < window.until)
-	]
-	sweep.top_id = max(ids) if ids else lower
 
 	kept = 0
 	while lower < sweep.top_id:
@@ -326,7 +357,7 @@ async def sweep_history(get_page, *, window, on_page, sweep):
 			sweep.capped = True
 			break
 		hi = min(lower + width, sweep.top_id)
-		page = (await get_page(min_id=lower, max_id=hi + 1, limit=width)).to_dict()
+		page = (await get_page(min_id=lower, offset_id=hi + 1, max_id=hi + 1, limit=width)).to_dict()
 		if page['messages']:
 			await on_page(page['chats'])
 		kept += sweep.add(page, lower, hi, window)
