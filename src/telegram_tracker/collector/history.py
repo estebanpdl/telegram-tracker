@@ -234,8 +234,10 @@ class Sweep:
 
 	cursor -> every message of the window with an ID up to `cursor` is in
 		`messages`; the next run's safe min_id. Never above top_id.
-	top_id -> the window's newest ID when the sweep read it (None until
-		then); messages posted later are left for the next run
+	top_id -> the highest ID the sweep scans, read when it started (None
+		until then): the newest message below until / max_id, which need
+		not be kept (with `since`, every message up to it can be older);
+		messages posted later are left for the next run
 	capped -> the window's max_messages ended the sweep below top_id
 	pages -> ranges completed
 	'''
@@ -284,8 +286,9 @@ class Sweep:
 
 async def top_message(get_page, window, lower):
 	'''
-	The newest message ID of the window above `lower` (`lower` when there
-	is none), and the response it came from. Each request sends a single
+	The highest ID to sweep: the newest message ID above `lower` below
+	until / max_id (`lower` when there is none), and the response it came
+	from. It is not trimmed by `since`. Each request sends a single
 	offset, so none depends on how the server combines offset_id with
 	offset_date:
 
@@ -316,8 +319,10 @@ async def sweep_history(get_page, *, window, on_page, sweep):
 	offset to where its messages are:
 
 	1. Lower bound: window.min_id; with `since`, one request (offset_date
-	   = since, limit 1) finds the newest message before `since`, and the
-	   lower bound becomes the larger of the two IDs.
+	   = since, limit 1) looks for the newest message before `since`.
+	   When it returns one inside the ID bounds, the lower bound becomes
+	   the larger of the two IDs; otherwise it stays window.min_id (the
+	   sweep then covers more IDs, and keeps trims them by date).
 	2. Top: one or two requests (top_message) give top_id; none means
 	   top_id = lower bound.
 	3. Ranges, up from the lower bound while it is below top_id and the
