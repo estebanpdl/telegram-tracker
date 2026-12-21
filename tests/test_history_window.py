@@ -125,6 +125,20 @@ class FetchWindowTests(WindowTestCase):
 		self.assertEqual({r['max_id'] for r in self.history_requests()}, {8})
 		self.assertEqual(self.saved_ids(), [7, 6, 5, 4])
 
+	async def test_the_first_page_starts_below_max_id(self):
+		# the server takes a page from its offset before applying max_id:
+		# from the newest message, the page [10, 9] would come back empty
+		await self.collect(HistoryWindow(max_id=8, until=utc(9)))
+		requests = self.history_requests()
+		self.assertEqual((requests[0]['offset_id'], requests[0]['offset_date']), (8, 0))
+		self.assertEqual(self.saved_ids(), [7, 6, 5, 4])
+
+	async def test_until_alone_is_the_first_pages_offset_date(self):
+		await self.collect(HistoryWindow(until=utc(8)))
+		requests = self.history_requests()
+		self.assertEqual((requests[0]['offset_id'], requests[0]['offset_date']), (0, utc(8)))
+		self.assertEqual(self.saved_ids(), [7, 6, 5, 4])
+
 	async def test_cap_stops_requesting_once_reached(self):
 		await self.collect(HistoryWindow(max_messages=2))
 		requests = self.history_requests()
@@ -171,8 +185,9 @@ class ServerIgnoresBoundsTests(WindowTestCase):
 	async def test_id_bounds_are_trimmed_client_side(self):
 		await self.collect(HistoryWindow(min_id=5, max_id=9), honor_bounds=False)
 		self.assertEqual(self.saved_ids(), [8, 7, 6])
-		# the page holding id 5 reaches the lower bound: no further request
-		self.assertEqual([r['offset_id'] for r in self.history_requests()], [0, 9, 7])
+		# the first page starts below max_id; the page holding id 5 reaches
+		# the lower bound: no further request
+		self.assertEqual([r['offset_id'] for r in self.history_requests()], [9, 7])
 
 	async def test_until_is_trimmed_client_side(self):
 		await self.collect(HistoryWindow(until=utc(8)), honor_bounds=False)

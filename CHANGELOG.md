@@ -2,6 +2,17 @@
 
 All notable changes to Telegram Tracker are listed here.
 
+## [1.1.1] - 2026-12-20
+
+A bug-fix release. Data folders, databases, credentials and sessions from 1.1.0 are used as they are, and the commands and options are unchanged.
+
+Licensed under Apache-2.0 ([LICENSE](LICENSE)).
+
+### Fixed
+
+- Oldest-first collection (`--oldest-first`, `order=OLDEST_FIRST`) could lose most of its window and still report the channel as complete, with its `cursor` at `top_id`, so a run resumed from that cursor never collected the rest. The server takes a request's messages from its offset and only then applies `min_id` and `max_id`. Each ID range was requested without an offset, so a range kept only its messages that were among the channel's newest ones, as many as the request's limit: 100, or the remaining `--max-messages` cap when smaller. Short channels were affected too: on a channel with IDs 1–20, `--max-messages 2` kept IDs 19 and 20 with `capped: false`; 1.1.1 keeps IDs 1 and 2 with `capped: true`. The lookup of the window's newest message had the same flaw with `max_id`: on that channel, `--max-id 10` gave an empty history with `cursor` and `top_id` 0; 1.1.1 keeps IDs 1–9. Each range is now read from just above its highest ID, and the newest message is looked up below `max_id`. Collect affected 1.1.0 oldest-first windows again with 1.1.1, with their original ID and date bounds, into a new output folder; never resume from a 1.1.0 cursor, which can point past the missing messages.
+- Since 1.0.0, a newest-first `collect --max-id N` (and, in 1.1.0, `HistoryWindow(max_id=N)`) kept no messages, and reported the channel as complete, when the first page held no message below `N`. The first page is 100 messages, or `--max-messages` if smaller, counted from the newest message or from `--until`. The first page now starts below `N`. A first page that returned an ID below `N` avoided this paging bug, and runs without `--max-id` were not affected. Run an empty `--max-id` history again when its window had messages.
+
 ## [1.1.0] - 2026-12-19
 
 A minor release for unattended, bounded collection. Data folders, databases, credentials and sessions from 1.0.x are used as they are. Without the new options, every command behaves as before.

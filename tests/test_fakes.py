@@ -41,6 +41,15 @@ class FakeDataTests(offline_guard.OfflineAsyncTestCase):
 		self.assertEqual(filtered.messages, [])
 		self.assertEqual(filtered.to_dict()['count'], 7)
 
+	async def test_history_requests_take_the_page_before_the_bounds(self):
+		# the default, as Telegram answers: [10, 9] from the newest, then max_id
+		request = GetHistoryRequest(
+			peer=101, offset_id=0, offset_date=0, add_offset=0, limit=2, max_id=8, min_id=0, hash=0
+		)
+		self.assertEqual((await FakeTelegramClient(page_size=2)(request)).messages, [])
+		literal = FakeTelegramClient(page_size=2, literal_history=True)
+		self.assertEqual([m.id for m in (await literal(request)).messages], [7, 6])
+
 	async def test_page_chats_include_channel_and_forward_sources(self):
 		client = FakeTelegramClient(page_size=2)
 		page = (await client(history_request(102, offset_id=4))).to_dict()
@@ -158,6 +167,27 @@ class ScriptedPromptTests(offline_guard.OfflineTestCase):
 
 
 class FixtureWorldTests(offline_guard.OfflineTestCase):
+
+	def ids(self, **request):
+		return [m['id'] for m in FixtureWorld().page(101, **request).to_dict()['messages']]
+
+	def test_bounds_apply_after_the_page_is_taken_from_the_offset(self):
+		# alpha_fx holds 4..10; a page of 2 from the newest is [10, 9]
+		self.assertEqual(self.ids(max_id=8, limit=2), [])
+		self.assertEqual(self.ids(offset_id=8, max_id=8, limit=2), [7, 6])
+		self.assertEqual(self.ids(min_id=4, max_id=7, limit=2), [])
+		self.assertEqual(self.ids(offset_id=7, min_id=4, max_id=7, limit=2), [6, 5])
+		self.assertEqual(self.ids(offset_id=7, min_id=5, limit=2), [6])
+
+	def test_offset_id_has_priority_over_offset_date(self):
+		until = datetime.datetime(2026, 1, 6, tzinfo=datetime.timezone.utc)
+		self.assertEqual(self.ids(offset_date=until, limit=2), [5, 4])
+		self.assertEqual(self.ids(offset_id=9, offset_date=until, limit=2), [8, 7])
+
+	def test_the_literal_page_selects_within_the_bounds_first(self):
+		# what Telegram does not do: the range is answered whatever the offset
+		self.assertEqual(self.ids(max_id=8, limit=2, literal=True), [7, 6])
+		self.assertEqual(self.ids(min_id=4, max_id=7, limit=2, literal=True), [6, 5])
 
 	def test_unknown_message_fields_are_rejected(self):
 		world = FixtureWorld()

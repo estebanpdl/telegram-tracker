@@ -31,7 +31,7 @@ from telethon import types
 from telethon.tl.functions.channels import GetMessagesRequest
 from telethon.tl.functions.upload import GetFileRequest
 
-from fakes import FakeTelegramClient, FixtureWorld
+from fakes import FakeTelegramClient, FixtureWorld, select_history
 from media_download_support import DATE, FakeTelegram, content
 from storage_modes_support import PAGE_SIZE, ModesCase
 
@@ -75,16 +75,16 @@ class MediaWorld(FixtureWorld):
 
 	def page(
 			self, channel_id, *, offset_id=0, min_id=0, max_id=0, offset_date=None, limit=0,
-			page_size=PAGE_SIZE):
+			page_size=PAGE_SIZE, literal=False):
 		history = sorted(
 			(m for (channel, _), m in self.files.messages.items() if channel == channel_id),
 			key=lambda m: m.id, reverse=True
 		)
-		selected = [
-			m for m in history
-			if (not offset_id or m.id < offset_id) and m.id > (min_id or 0) and (not max_id or m.id < max_id)
-			and (not offset_date or m.date < offset_date)
-		][:min(page_size, limit) if limit else page_size]
+		selected = select_history(
+			history, offset_id=offset_id, min_id=min_id, max_id=max_id, offset_date=offset_date,
+			count=min(page_size, limit) if limit else page_size, literal=literal,
+			ident=lambda m: m.id, date=lambda m: m.date
+		)
 		self.served.append([m.id for m in selected])
 		return types.messages.ChannelMessages(
 			pts=1, count=len(history), messages=selected, chats=[], users=[], topics=[])
